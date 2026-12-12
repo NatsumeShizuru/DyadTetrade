@@ -6,7 +6,6 @@ from decimal import Decimal
 from fastapi.testclient import TestClient
 
 from dyadtetrade.api.public_app import app
-from dyadtetrade.api.routes import paper_trading
 from dyadtetrade.domain import Bar, Interval
 from dyadtetrade.modules.paper_trading import PaperStrategyRunner, PaperTradingService
 
@@ -54,8 +53,6 @@ def test_same_strategy_sdk_runs_through_paper_risk_and_oms() -> None:
 
 
 def test_paper_strategy_api_start_status_stop_never_exposes_live_send() -> None:
-    paper_trading.paper_service = PaperTradingService(initial_cash=Decimal("100000"))
-    paper_trading.paper_runners.clear()
     with TestClient(app) as client:
         started = client.post(
             "/api/v1/paper/strategies/start",

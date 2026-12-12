@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "DyadTetrade",
-    "description": "Trading execution, paper simulation, OMS, risk, realtime market data, account reconciliation and strategy runtime monitoring. Historical data, factor research and backtesting belong to DyadResearch.",
+    "description": "Trading execution, paper simulation, OMS, risk, realtime market data, account reconciliation, strategy runtime monitoring, and the controlled local XtData download/import plane. Historical queries, factor research, and backtesting belong to DyadResearch.",
     "version": "0.1.0"
   },
   "paths": {
@@ -1323,6 +1323,70 @@
         }
       }
     },
+    "/api/v1/execution/risk-policy": {
+      "get": {
+        "tags": [
+          "execution"
+        ],
+        "summary": "Execution Risk Policy",
+        "operationId": "execution_risk_policy_api_v1_execution_risk_policy_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Execution Risk Policy Api V1 Execution Risk Policy Get"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "execution"
+        ],
+        "summary": "Update Execution Risk Policy",
+        "operationId": "update_execution_risk_policy_api_v1_execution_risk_policy_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RiskPolicyUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Update Execution Risk Policy Api V1 Execution Risk Policy Put"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/execution/switches": {
       "put": {
         "tags": [
@@ -1979,6 +2043,72 @@
           }
         }
       }
+    },
+    "/api/v1/market/xtdata/catalog": {
+      "get": {
+        "tags": [
+          "xtdata"
+        ],
+        "summary": "Xtdata Catalog",
+        "operationId": "xtdata_catalog_api_v1_market_xtdata_catalog_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Xtdata Catalog Api V1 Market Xtdata Catalog Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/market/xtdata/download": {
+      "post": {
+        "tags": [
+          "xtdata"
+        ],
+        "summary": "Xtdata Download",
+        "operationId": "xtdata_download_api_v1_market_xtdata_download_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/XtDataDownloadRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Xtdata Download Api V1 Market Xtdata Download Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -2004,8 +2134,7 @@
                 "exclusiveMinimum": 0.0
               },
               {
-                "type": "string",
-                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
+                "type": "string"
               }
             ],
             "title": "Limit Price"
@@ -2215,8 +2344,7 @@
                 "exclusiveMinimum": 0.0
               },
               {
-                "type": "string",
-                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
+                "type": "string"
               }
             ],
             "title": "Limit Price"
@@ -2304,6 +2432,9 @@
         "properties": {
           "symbol": {
             "type": "string",
+            "maxLength": 16,
+            "minLength": 1,
+            "pattern": "^\\S+$",
             "title": "Symbol"
           },
           "timestamp": {
@@ -2318,8 +2449,7 @@
                 "exclusiveMinimum": 0.0
               },
               {
-                "type": "string",
-                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
+                "type": "string"
               }
             ],
             "title": "Open"
@@ -2331,8 +2461,7 @@
                 "exclusiveMinimum": 0.0
               },
               {
-                "type": "string",
-                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
+                "type": "string"
               }
             ],
             "title": "High"
@@ -2344,8 +2473,7 @@
                 "exclusiveMinimum": 0.0
               },
               {
-                "type": "string",
-                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
+                "type": "string"
               }
             ],
             "title": "Low"
@@ -2357,8 +2485,7 @@
                 "exclusiveMinimum": 0.0
               },
               {
-                "type": "string",
-                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
+                "type": "string"
               }
             ],
             "title": "Close"
@@ -2379,8 +2506,7 @@
                 "type": "number"
               },
               {
-                "type": "string",
-                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
+                "type": "string"
               },
               {
                 "type": "null"
@@ -2394,8 +2520,7 @@
                 "type": "number"
               },
               {
-                "type": "string",
-                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
+                "type": "string"
               },
               {
                 "type": "null"
@@ -2421,6 +2546,9 @@
         "properties": {
           "symbol": {
             "type": "string",
+            "maxLength": 16,
+            "minLength": 1,
+            "pattern": "^\\S+$",
             "title": "Symbol"
           },
           "direction": {
@@ -2433,11 +2561,16 @@
           },
           "strategy_id": {
             "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
             "title": "Strategy Id",
             "default": "manual-paper"
           },
           "idempotency_key": {
             "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "\\S",
             "title": "Idempotency Key"
           }
         },
@@ -2511,6 +2644,115 @@
           "RECOVERY"
         ],
         "title": "RiskOperatingState"
+      },
+      "RiskPolicyUpdate": {
+        "properties": {
+          "max_order_notional": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "Max Order Notional"
+          },
+          "max_daily_notional": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "Max Daily Notional"
+          },
+          "max_orders_per_minute": {
+            "type": "integer",
+            "maximum": 10000.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Max Orders Per Minute"
+          },
+          "max_symbol_position_notional": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "Max Symbol Position Notional"
+          },
+          "max_total_position_notional": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "Max Total Position Notional"
+          },
+          "max_total_position_ratio": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 1.0,
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "Max Total Position Ratio"
+          },
+          "max_daily_orders": {
+            "type": "integer",
+            "maximum": 1000000.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Max Daily Orders"
+          },
+          "max_strategy_daily_notional": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "Max Strategy Daily Notional"
+          },
+          "actor": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 2,
+            "title": "Actor",
+            "default": "frontend-operator"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "max_order_notional",
+          "max_daily_notional",
+          "max_orders_per_minute",
+          "max_symbol_position_notional",
+          "max_total_position_notional",
+          "max_total_position_ratio",
+          "max_daily_orders",
+          "max_strategy_daily_notional"
+        ],
+        "title": "RiskPolicyUpdate"
       },
       "RiskStateUpdate": {
         "properties": {
@@ -2615,8 +2857,7 @@
                 "exclusiveMinimum": 0.0
               },
               {
-                "type": "string",
-                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
+                "type": "string"
               }
             ],
             "title": "Max Order Notional"
@@ -2628,8 +2869,7 @@
                 "exclusiveMinimum": 0.0
               },
               {
-                "type": "string",
-                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
+                "type": "string"
               }
             ],
             "title": "Max Daily Notional"
@@ -2757,6 +2997,68 @@
         "additionalProperties": false,
         "type": "object",
         "title": "WholeSubscriptionRequest"
+      },
+      "XtDataDownloadRequest": {
+        "properties": {
+          "dataset": {
+            "type": "string",
+            "enum": [
+              "history",
+              "financial",
+              "sector",
+              "history_contracts",
+              "holiday",
+              "convertible_bond",
+              "etf",
+              "index_weight"
+            ],
+            "title": "Dataset",
+            "default": "history"
+          },
+          "symbols": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 500,
+            "title": "Symbols"
+          },
+          "period": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Period",
+            "default": "1d"
+          },
+          "start_date": {
+            "type": "string",
+            "pattern": "^$|^\\d{8}$",
+            "title": "Start Date",
+            "default": "20240101"
+          },
+          "end_date": {
+            "type": "string",
+            "pattern": "^$|^\\d{8}$",
+            "title": "End Date",
+            "default": ""
+          },
+          "tables": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 32,
+            "title": "Tables"
+          },
+          "import_to_shared_store": {
+            "type": "boolean",
+            "title": "Import To Shared Store",
+            "default": true
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "XtDataDownloadRequest"
       }
     }
   }

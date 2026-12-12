@@ -12,6 +12,8 @@ permissions:
 env:
   DYADTETRADE_EXECUTION_MODE: paper
   DYADTETRADE_ENABLE_LIVE_TRADING: "false"
+  DYADTETRADE_ENABLE_QMT_LIVE_TRADING: "false"
+  DYADTETRADE_ENABLE_REALTIME_COMPUTE: "false"
   DYADTETRADE_LIVE_ENABLED: "false"
 
 jobs:
@@ -28,6 +30,11 @@ jobs:
           cache-dependency-path: pyproject.toml
       - name: Install
         run: python -m pip install -e ".[trading,dev]" build
+      - name: Check installation and API contracts
+        run: |
+          python scripts/check_environment.py --profile dev
+          python scripts/check_trading_imports.py
+          python scripts/generate_openapi_types.py --check
       - name: Static gates
         run: |
           python -m ruff check .
@@ -42,7 +49,10 @@ jobs:
       - name: In-memory paper ledger
         run: python examples/paper_demo.py
       - name: Verify database migrations
-        run: python -m alembic upgrade head
+        run: |
+          python -m alembic upgrade head
+          python -m alembic check
+          python scripts/check_api.py
       - name: Build wheel
         run: python -m build
       - name: Dependency consistency

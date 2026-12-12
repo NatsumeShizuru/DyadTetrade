@@ -1,12 +1,15 @@
 # Dependency licenses
 
-The public package deliberately declares only its trading runtime and development dependencies. Historical research extras were removed from the public package boundary and retained only in a private migration requirements file.
+The install groups are defined in [pyproject.toml](pyproject.toml). These notes summarize the license metadata in the reviewed Python distributions. Each distribution includes its own license and notices, including terms for any bundled libraries.
 
-| Dependency group | License decision |
+| Group | Packages and reported licenses |
 | --- | --- |
-| Pydantic, SQLAlchemy, aiosqlite, jsonschema, PyYAML | Permissive OSI-approved licenses reported by package metadata |
-| FastAPI, Uvicorn, HTTPX, Alembic, Prometheus client | Permissive OSI-approved licenses reported by package metadata |
-| pandas and transitive NumPy | BSD or BSD-compatible licenses reported by package metadata |
-| pytest, Ruff, mypy and test tooling | Permissive licenses; Hypothesis is MPL-2.0 library use |
+| Core | Pydantic, SQLAlchemy and referencing (MIT), aiosqlite (MIT), jsonschema and PyYAML (MIT), Windows tzdata (Apache-2.0) |
+| Trading and data | FastAPI and DuckDB (MIT), Uvicorn and HTTPX (BSD-3-Clause), Alembic (MIT), PyArrow (Apache-2.0), Prometheus client (Apache-2.0 and BSD-2-Clause), packaging (Apache-2.0 or BSD-2-Clause) |
+| Numerical libraries | pandas (BSD-3-Clause), NumPy and SciPy (BSD-style licenses with additional bundled notices) |
+| Optional research | CVXPY (Apache-2.0), Optuna (MIT), ReportLab (BSD) |
+| Development | pytest, Ruff and mypy (MIT), HTTPX2 (BSD-3-Clause), Hypothesis (MPL-2.0), Playwright (Apache-2.0) |
 
-`vectorbt` 1.0.0 is not a public dependency: its current Apache-2.0-with-Commons-Clause terms restrict selling and are outside this repository's public dependency policy. Backtrader and other legacy research packages are likewise not required by the public trading runtime.
+The development installation includes the research libraries needed to test the historical workbench. The separate [legacy inventory](requirements/legacy-research.txt) lists optional migration tools such as Backtrader and vectorbt. They are outside the default runtime and this inventory. Review the terms of those distributions separately if using them.
+
+See the [frontend lockfile](frontend/package-lock.json) for the resolved JavaScript dependencies and [third-party notices](THIRD_PARTY_NOTICES.md) for vendor software.

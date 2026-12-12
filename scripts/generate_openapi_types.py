@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import argparse
 import json
 from pathlib import Path
 from typing import Any
@@ -70,12 +71,29 @@ def render(openapi: dict[str, Any]) -> str:
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--check", action="store_true", help="check committed files without editing"
+    )
+    args = parser.parse_args()
     schema = app.openapi()
     text = render(schema)
+    if args.check:
+        if (
+            not OUTPUT.is_file()
+            or OUTPUT.read_text(encoding="utf-8") != text
+            or not SNAPSHOT.is_file()
+            or json.loads(SNAPSHOT.read_text(encoding="utf-8")) != schema
+        ):
+            raise SystemExit("API contract changed: run python scripts/generate_openapi_types.py")
+        print(f"OpenAPI and TypeScript agree on {len(schema['paths'])} paths")
+        return 0
     OUTPUT.parent.mkdir(parents=True, exist_ok=True)
     SNAPSHOT.parent.mkdir(parents=True, exist_ok=True)
-    OUTPUT.write_text(text, encoding="utf-8")
-    SNAPSHOT.write_text(json.dumps(schema, ensure_ascii=False, indent=2), encoding="utf-8")
+    OUTPUT.write_text(text, encoding="utf-8", newline="\n")
+    SNAPSHOT.write_text(
+        json.dumps(schema, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n"
+    )
     print(f"generated {OUTPUT.relative_to(ROOT)} from {len(schema.get('paths', {}))} paths")
     return 0
 

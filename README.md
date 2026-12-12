@@ -85,6 +85,10 @@ flowchart LR
 
 测试会使用临时数据库。开发依赖包含仓库中保留的历史研究与回测模块所需的库。日常 Paper 运行只需要 `.[trading]`。
 
+安装开发依赖和前端依赖后，Windows 可运行 `.\scripts\check_all.ps1 -SkipMiniQmt` 检查环境、迁移、接口契约、测试、前端和本机 HTTP 就绪状态。检查使用独立的 SQLite 和 DuckDB 路径。单独运行 `python scripts/check_environment.py` 默认检查交易依赖，`--profile dev` 包含开发和研究依赖，历史扩展清单只在 `--profile legacy` 下检查。
+
+如有意修改 API，请运行 `python scripts/generate_openapi_types.py`，核对并同时提交 `reports/openapi.json` 与 `frontend/src/api/openapi.generated.ts`。使用 `--check` 只核对文件。
+
 ```powershell
 .\.venv\Scripts\python -m pip install -e ".[trading,dev]"
 .\.venv\Scripts\python -m ruff check .

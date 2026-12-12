@@ -9,6 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from dyadtetrade.api.legacy_app import app
+from dyadtetrade.api.routes import research
 from dyadtetrade.db.session import SessionFactory, initialize_database
 from dyadtetrade.modules.research import (
     FactorDefinition,
@@ -99,7 +100,8 @@ async def test_factor_run_is_persisted_and_idempotent(tmp_path: Path) -> None:
     assert first.result["turnover"]
 
 
-def test_factor_definition_and_run_api() -> None:
+def test_factor_definition_and_run_api(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(research, "factor_service", FactorResearchService(output_root=tmp_path))
     records = factor_frame()
     records[["date", "visible_at"]] = records[["date", "visible_at"]].astype(str)
     payload = {
@@ -121,6 +123,7 @@ def test_factor_definition_and_run_api() -> None:
         assert response.status_code == 201, response.text
         body = response.json()
         assert body["run"]["status"] == "succeeded"
+        assert Path(body["run"]["result_path"]).is_relative_to(tmp_path)
         assert body["result"]["turnover"]
         run_id = body["run"]["id"]
         detail = client.get(f"/api/v1/research/factors/runs/{run_id}")

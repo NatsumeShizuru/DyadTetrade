@@ -1,9 +1,9 @@
-# Private migration support only. This file is intentionally excluded from the
-# clean DyadTetrade public export; new research work belongs in DyadResearch.
+# Optional historical workbench tools. These are not required by the trading API.
+# New research belongs in DyadResearch. Check this profile explicitly with --profile legacy.
 numpy>=2.2,<3.0
 pandas>=2.2,<4.0
-pyarrow>=19,<25
-duckdb>=1.2,<2.0
+pyarrow>=19,<26
+duckdb>=1.5.5,<2.0
 cvxpy>=1.6,<2.0
 optuna>=4.0,<5.0
 reportlab>=4.0,<6.0

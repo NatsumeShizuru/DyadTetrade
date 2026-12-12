@@ -6,8 +6,6 @@ import pytest
 from fastapi.testclient import TestClient
 
 from dyadtetrade.api.legacy_app import app
-from dyadtetrade.api.routes import paper_trading
-from dyadtetrade.modules.paper_trading import PaperTradingService
 
 
 def test_strategy_research_optimization_and_portfolio_apis() -> None:
@@ -67,7 +65,6 @@ def test_strategy_research_optimization_and_portfolio_apis() -> None:
 
 
 def test_paper_api_never_marks_order_as_live() -> None:
-    paper_trading.paper_service = PaperTradingService()
     now = datetime.now(UTC).replace(microsecond=0)
     bar = {
         "symbol": "510300.SH",
@@ -116,3 +113,8 @@ def test_paper_api_never_marks_order_as_live() -> None:
         assert conflict.status_code == 409
         ledger = client.get("/api/v1/paper/snapshot").json()
         assert len(ledger["trades"]) == len(ledger["orders"]) == 1
+        status = client.get("/api/v1/execution/status").json()
+        assert status["execution_mode"] == "paper" and not status["connected"]
+        assert status["assets"] == ledger["account"]
+        assert status["orders"] == ledger["orders"]
+        assert status["trades"] == ledger["trades"]

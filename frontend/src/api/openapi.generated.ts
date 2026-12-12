@@ -98,6 +98,18 @@ export interface ReleaseAction {
 
 export type RiskOperatingState = "NORMAL" | "REDUCE_ONLY" | "CANCEL_ONLY" | "HALTED" | "RECOVERY"
 
+export interface RiskPolicyUpdate {
+  "max_order_notional": number | string
+  "max_daily_notional": number | string
+  "max_orders_per_minute": number
+  "max_symbol_position_notional": number | string
+  "max_total_position_notional": number | string
+  "max_total_position_ratio": number | string
+  "max_daily_orders": number
+  "max_strategy_daily_notional": number | string
+  "actor"?: string
+}
+
 export interface RiskStateUpdate {
   "state": RiskOperatingState
   "reason": string
@@ -146,6 +158,16 @@ export interface WholeSubscriptionRequest {
   "markets"?: Array<string>
 }
 
+export interface XtDataDownloadRequest {
+  "dataset"?: "history" | "financial" | "sector" | "history_contracts" | "holiday" | "convertible_bond" | "etf" | "index_weight"
+  "symbols"?: Array<string>
+  "period"?: string
+  "start_date"?: string
+  "end_date"?: string
+  "tables"?: Array<string>
+  "import_to_shared_store"?: boolean
+}
+
 export interface ApiOperations {
   "submit_automated_qmt_order_api_v1_execution_automated_orders_post": { method: "POST"; path: "/api/v1/execution/automated-orders" }
   "connect_execution_api_v1_execution_connect_post": { method: "POST"; path: "/api/v1/execution/connect" }
@@ -153,6 +175,8 @@ export interface ApiOperations {
   "cancel_qmt_order_api_v1_execution_orders__qmt_order_id__cancel_post": { method: "POST"; path: "/api/v1/execution/orders/{qmt_order_id}/cancel" }
   "reconcile_execution_api_v1_execution_reconcile_post": { method: "POST"; path: "/api/v1/execution/reconcile" }
   "release_gate_api_v1_execution_release_gate_get": { method: "GET"; path: "/api/v1/execution/release-gate" }
+  "execution_risk_policy_api_v1_execution_risk_policy_get": { method: "GET"; path: "/api/v1/execution/risk-policy" }
+  "update_execution_risk_policy_api_v1_execution_risk_policy_put": { method: "PUT"; path: "/api/v1/execution/risk-policy" }
   "risk_state_api_v1_execution_risk_state_get": { method: "GET"; path: "/api/v1/execution/risk-state" }
   "update_risk_state_api_v1_execution_risk_state_put": { method: "PUT"; path: "/api/v1/execution/risk-state" }
   "execution_status_api_v1_execution_status_get": { method: "GET"; path: "/api/v1/execution/status" }
@@ -168,6 +192,8 @@ export interface ApiOperations {
   "revoke_execution_universe_api_v1_execution_universe_releases__release_id__revoke_post": { method: "POST"; path: "/api/v1/execution/universe/releases/{release_id}/revoke" }
   "health_api_v1_health_get": { method: "GET"; path: "/api/v1/health" }
   "xtquant_status_api_v1_integrations_xtquant_get": { method: "GET"; path: "/api/v1/integrations/xtquant" }
+  "xtdata_catalog_api_v1_market_xtdata_catalog_get": { method: "GET"; path: "/api/v1/market/xtdata/catalog" }
+  "xtdata_download_api_v1_market_xtdata_download_post": { method: "POST"; path: "/api/v1/market/xtdata/download" }
   "modules_api_v1_modules_get": { method: "GET"; path: "/api/v1/modules" }
   "account_monitor_api_v1_monitoring_account_get": { method: "GET"; path: "/api/v1/monitoring/account" }
   "broker_trades_api_v1_monitoring_broker_trades_get": { method: "GET"; path: "/api/v1/monitoring/broker-trades" }
