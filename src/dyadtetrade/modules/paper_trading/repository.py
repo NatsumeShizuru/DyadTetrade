@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from datetime import UTC
+from datetime import UTC, date, datetime
 from decimal import Decimal
 
 from sqlalchemy import delete, or_, select
@@ -20,7 +20,9 @@ from dyadtetrade.domain import (
     Order,
     OrderRequest,
     OrderStatus,
+    OrderType,
     Position,
+    PriceType,
     StrategyState,
     Trade,
 )
@@ -28,7 +30,13 @@ from dyadtetrade.modules.paper_trading.runner import PaperStrategyRunner
 from dyadtetrade.modules.paper_trading.service import PaperTradingService
 
 
-async def save_paper_state(session: AsyncSession, service: PaperTradingService) -> None:
+async def save_paper_state(
+    session: AsyncSession,
+    service: PaperTradingService,
+    *,
+    runners: dict[str, PaperStrategyRunner] | None = None,
+) -> None:
+    service.assert_reserves()
     account = service.broker.account
     account_record = await session.scalar(
         select(PaperAccountRecord).where(PaperAccountRecord.account_id == account.account_id)
@@ -46,6 +54,23 @@ async def save_paper_state(session: AsyncSession, service: PaperTradingService) 
         account_record.available_cash = account.available_cash
         account_record.frozen_cash = account.frozen_cash
     account_record.last_reconciled_at = service.last_reconciled_at
+    risk = service.risk
+    switches = risk.switches
+    account_record.runtime_json = json.dumps(
+        {
+            "as_of": service.last_reconciled_at.isoformat() if service.last_reconciled_at else None,
+            "trade_date": service.last_trade_date.isoformat() if service.last_trade_date else None,
+            "daily_order_count": risk.daily_order_count,
+            "daily_turnover": str(risk.daily_turnover),
+            "consecutive_rejections": risk.consecutive_rejections,
+            "consecutive_cancels": risk.consecutive_cancels,
+            "global_stop": switches.global_stop,
+            "cancel_only": switches.cancel_only,
+            "no_new_positions": switches.no_new_positions,
+            "stopped_accounts": sorted(switches.stopped_accounts or ()),
+            "stopped_strategies": sorted(switches.stopped_strategies or ()),
+        }
+    )
 
     await session.execute(
         delete(PositionRecord).where(PositionRecord.account_id == account.account_id)
@@ -81,6 +106,15 @@ async def save_paper_state(session: AsyncSession, service: PaperTradingService) 
                 else None,
                 "average_fill_price": str(order.average_fill_price),
                 "reject_reason": order.reject_reason,
+                "order_type": order.request.order_type.value,
+                "price_type": order.request.price_type.value,
+                "frozen_cash": str(order.frozen_cash),
+                "frozen_quantity": order.frozen_quantity,
+                "submitted_at": order.submitted_at.isoformat() if order.submitted_at else None,
+                "updated_at": order.updated_at.isoformat() if order.updated_at else None,
+                "created_at": order.request.created_at.isoformat()
+                if order.request.created_at
+                else None,
             }
         )
         if existing is None:
@@ -92,6 +126,12 @@ async def save_paper_state(session: AsyncSession, service: PaperTradingService) 
                     account_id=order.request.account_id,
                     strategy_id=order.request.strategy_id,
                     parent_order_id=order.request.parent_order_id,
+                    signal_id=order.request.signal_id,
+                    strategy_release_id=order.request.strategy_release_id,
+                    submitted_at=order.submitted_at,
+                    execution_mode="paper",
+                    source="paper_match",
+                    is_simulated=True,
                     symbol=order.request.symbol,
                     direction=order.request.direction.value,
                     quantity=order.request.quantity,
@@ -103,10 +143,14 @@ async def save_paper_state(session: AsyncSession, service: PaperTradingService) 
                 )
             )
         else:
-            # A recovered/replayed client request can produce a fresh transient
-            # domain id before OMS idempotency collapses it.  Keep the durable
-            # identity and update only the latest state instead of violating a
-            # unique client/idempotency constraint.
+            if (
+                existing.execution_mode != "paper"
+                or existing.account_id != account.account_id
+                or existing.order_id != order.order_id
+            ):
+                raise ValueError(
+                    "paper order identifiers conflict with a different persisted order"
+                )
             existing.filled_quantity = order.filled_quantity
             existing.status = order.status.value
             existing.limit_price = order.request.limit_price
@@ -163,6 +207,8 @@ async def save_paper_state(session: AsyncSession, service: PaperTradingService) 
                     created_at=checked_at,
                 )
             )
+    if runners is not None:
+        await _stage_paper_runners(session, runners)
     await session.commit()
 
 
@@ -189,14 +235,23 @@ async def recover_paper_state(session: AsyncSession, service: PaperTradingServic
             quantity=position_row.quantity,
             available_quantity=position_row.available_quantity,
             frozen_quantity=position_row.frozen_quantity,
+            today_bought=position_row.quantity
+            - position_row.available_quantity
+            - position_row.frozen_quantity,
             average_cost=position_row.average_cost,
             last_price=position_row.last_price,
         )
     order_rows = (
         await session.scalars(
-            select(OmsOrderRecord).where(OmsOrderRecord.account_id == account_record.account_id)
+            select(OmsOrderRecord)
+            .where(
+                OmsOrderRecord.account_id == account_record.account_id,
+                OmsOrderRecord.execution_mode == "paper",
+            )
+            .order_by(OmsOrderRecord.id)
         )
     ).all()
+    legacy_buys: list[Order] = []
     for order_row in order_rows:
         details = json.loads(order_row.payload_json)
         request = OrderRequest(
@@ -208,6 +263,17 @@ async def recover_paper_state(session: AsyncSession, service: PaperTradingServic
             client_order_id=order_row.client_order_id,
             idempotency_key=order_row.idempotency_key,
             parent_order_id=order_row.parent_order_id,
+            strategy_release_id=order_row.strategy_release_id,
+            signal_id=order_row.signal_id,
+            created_at=datetime.fromisoformat(details["created_at"])
+            if details.get("created_at")
+            else None,
+            order_type=OrderType(
+                details.get(
+                    "order_type", "limit" if order_row.limit_price is not None else "market"
+                )
+            ),
+            price_type=PriceType(details.get("price_type", "next_bar_open")),
             limit_price=(
                 order_row.limit_price
                 if order_row.limit_price is not None
@@ -221,19 +287,51 @@ async def recover_paper_state(session: AsyncSession, service: PaperTradingServic
             request=request,
             status=OrderStatus(order_row.status),
             filled_quantity=order_row.filled_quantity,
-            average_fill_price=order_row.average_fill_price,
+            average_fill_price=Decimal(
+                details.get("average_fill_price", order_row.average_fill_price)
+            ),
+            frozen_cash=Decimal(details.get("frozen_cash", "0")),
+            frozen_quantity=details.get("frozen_quantity", 0),
+            submitted_at=datetime.fromisoformat(details["submitted_at"])
+            if details.get("submitted_at")
+            else order_row.submitted_at,
+            updated_at=datetime.fromisoformat(details["updated_at"])
+            if details.get("updated_at")
+            else order_row.updated_at,
             reject_reason=details.get("reject_reason"),
         )
+        if "frozen_cash" not in details and order.status in {
+            OrderStatus.SUBMITTED,
+            OrderStatus.PARTIALLY_FILLED,
+            OrderStatus.CANCELLING,
+        }:
+            if request.direction is Direction.BUY:
+                legacy_buys.append(order)
+            else:
+                order.frozen_quantity = order.remaining_quantity
         service.oms.register(order, order_row.updated_at)
         service.broker.restore_order(order)
+    # Older snapshots stored only the account total. Splitting that balance
+    # between several market orders would invent a price for each order.
+    if len(legacy_buys) > 1:
+        raise ValueError("cannot allocate legacy paper cash across multiple pending buys")
+    if legacy_buys:
+        legacy_buys[0].frozen_cash = account.frozen_cash - sum(
+            active.frozen_cash for active in service.oms.active_orders()
+        )
     trade_rows = (
         await session.scalars(
-            select(OmsTradeRecord).where(OmsTradeRecord.account_id == account_record.account_id)
+            select(OmsTradeRecord)
+            .where(
+                OmsTradeRecord.account_id == account_record.account_id,
+                OmsTradeRecord.execution_mode == "paper",
+            )
+            .order_by(OmsTradeRecord.id)
         )
     ).all()
     for trade_row in trade_rows:
         related = service.oms.orders.get(trade_row.order_id)
-        direction = related.request.direction if related else Direction.BUY
+        direction = related.request.direction if related else Direction(trade_row.direction)
         service.oms.record_trade(
             Trade(
                 trade_id=trade_row.trade_id,
@@ -254,12 +352,47 @@ async def recover_paper_state(session: AsyncSession, service: PaperTradingServic
                 is_simulated=True,
             )
         )
-    service.last_reconciled_at = account_record.last_reconciled_at
-    service.broker.account.assert_identity()
+    if account_record.runtime_json:
+        runtime = json.loads(account_record.runtime_json)
+        service.last_reconciled_at = (
+            datetime.fromisoformat(runtime["as_of"]) if runtime["as_of"] else None
+        )
+        service.last_trade_date = (
+            date.fromisoformat(runtime["trade_date"]) if runtime["trade_date"] else None
+        )
+        risk = service.risk
+        risk.daily_order_count = runtime["daily_order_count"]
+        risk.daily_turnover = Decimal(runtime["daily_turnover"])
+        risk.consecutive_rejections = runtime["consecutive_rejections"]
+        risk.consecutive_cancels = runtime["consecutive_cancels"]
+        # An explicit startup stop always takes precedence over a saved snapshot.
+        switches = risk.switches
+        switches.global_stop |= runtime["global_stop"]
+        switches.cancel_only |= runtime["cancel_only"]
+        switches.no_new_positions |= runtime["no_new_positions"]
+        switches.stopped_accounts = (switches.stopped_accounts or set()).union(
+            runtime["stopped_accounts"]
+        )
+        switches.stopped_strategies = (switches.stopped_strategies or set()).union(
+            runtime["stopped_strategies"]
+        )
+    elif account_record.last_reconciled_at:
+        service.last_reconciled_at = account_record.last_reconciled_at
+        service.last_trade_date = account_record.last_reconciled_at.date()
+    if service.last_reconciled_at:
+        service.broker.set_time(service.last_reconciled_at)
+    service.assert_reserves()
     return True
 
 
 async def save_paper_runners(
+    session: AsyncSession, runners: dict[str, PaperStrategyRunner]
+) -> None:
+    await _stage_paper_runners(session, runners)
+    await session.commit()
+
+
+async def _stage_paper_runners(
     session: AsyncSession, runners: dict[str, PaperStrategyRunner]
 ) -> None:
     for strategy_id, runner in runners.items():
@@ -275,6 +408,8 @@ async def save_paper_runners(
                 mode="paper",
             )
             session.add(row)
+        if row.mode != "paper":
+            raise ValueError("paper strategy identifier belongs to another execution mode")
         row.status = "running" if runner.running else "stopped"
         row.strategy_version = runner.strategy.version
         row.parameters_json = json.dumps(runner.parameters, ensure_ascii=False, default=str)
@@ -286,7 +421,6 @@ async def save_paper_runners(
         row.started_at = runner.started_at.replace(tzinfo=None) if runner.started_at else None
         row.stopped_at = runner.stopped_at.replace(tzinfo=None) if runner.stopped_at else None
         row.error_message = None
-    await session.commit()
 
 
 async def recover_paper_runners(

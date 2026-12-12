@@ -44,12 +44,20 @@ def manifest(approval: str = "paper_approved") -> dict[str, object]:
     }
 
 
-def make_bundle(tmp_path: Path, *, approval: str = "paper_approved", code: bool = False) -> Path:
+def make_bundle(
+    tmp_path: Path,
+    *,
+    approval: str = "paper_approved",
+    code: bool = False,
+    parameter_schema: dict[str, object] | None = None,
+) -> Path:
     bundle = tmp_path / "bundle"
     bundle.mkdir()
     files: dict[str, object] = {
         "manifest.json": manifest(approval),
-        "parameters.schema.json": {"type": "object"},
+        "parameters.schema.json": parameter_schema
+        if parameter_schema is not None
+        else {"type": "object"},
         "required_data.json": {"capabilities": ["bars.1d.none"]},
         "factors.json": [],
         "risk_budget.json": {
@@ -148,3 +156,18 @@ def test_import_rejects_internally_inconsistent_sidecars(tmp_path: Path) -> None
 
     with pytest.raises(ValueError, match="required_data.json"):
         validate_release_bundle(bundle, policy())
+
+
+@pytest.mark.parametrize(
+    "schema",
+    [{"type": "invalid"}, {"$ref": "urn:missing:schema"}, {"required": ["missing_key"]}],
+)
+def test_import_requires_valid_self_contained_parameters(tmp_path: Path, schema: dict) -> None:
+    with pytest.raises(ValueError, match=r"parameters\.schema\.json"):
+        validate_release_bundle(make_bundle(tmp_path, parameter_schema=schema), policy())
+
+
+def test_import_rejects_live_status_for_synthetic_evidence(tmp_path: Path) -> None:
+    bundle = make_bundle(tmp_path, approval="live_approved")
+    with pytest.raises(ValueError, match="synthetic backtests"):
+        validate_release_bundle(bundle, policy(), execution_target="qmt_live")

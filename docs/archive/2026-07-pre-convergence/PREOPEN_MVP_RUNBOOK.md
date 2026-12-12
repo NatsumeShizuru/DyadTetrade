@@ -17,7 +17,7 @@ DYADTETRADE_ENABLE_LIVE_TRADING=false
 默认启动仍保持 `qmt_sim` 和 `ENABLE_LIVE_TRADING=false`。`qmt_live` 已改为严格的每日发布
 门禁；缺少真实账号白名单、当日人工确认、标的白名单或限额时会在 lifespan 阶段失败。完整
 账号和 `userdata_mini` 路径不会返回前端或写入结构化日志。实盘发布操作见
-[`REALTIME_OPERATIONS_AND_LIVE_RELEASE.md`](REALTIME_OPERATIONS_AND_LIVE_RELEASE.md)。
+[`REALTIME_OPERATIONS_AND_LIVE_RELEASE.md`](../../REALTIME_OPERATIONS_AND_LIVE_RELEASE.md)。
 
 ## 一条命令启动
 

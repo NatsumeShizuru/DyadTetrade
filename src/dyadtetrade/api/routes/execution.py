@@ -8,6 +8,7 @@ from uuid import uuid4
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
+from dyadtetrade.api.runtime import trading_engine_client
 from dyadtetrade.core.config import ExecutionMode, get_settings
 from dyadtetrade.core.risk_policy import ExecutionRiskPolicy, risk_policy_snapshot
 from dyadtetrade.db.session import SessionFactory
@@ -17,7 +18,6 @@ from dyadtetrade.modules.execution import (
     ExecutionUniverseService,
     StrategyExecutionReleaseService,
 )
-from dyadtetrade.trading.client import trading_engine_client
 
 router = APIRouter(prefix="/execution", tags=["execution"])
 

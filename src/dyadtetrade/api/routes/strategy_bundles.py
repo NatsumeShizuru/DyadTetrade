@@ -7,6 +7,7 @@ from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Literal
+from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
@@ -36,7 +37,10 @@ def _bundle_path(name: str) -> Path:
     if Path(name).name != name or name in {".", ".."}:
         raise ValueError("bundle_name must be a plain directory name")
     root = get_settings().strategy_bundle_inbox.resolve()
-    candidate = (root / name).resolve(strict=True)
+    entry = root / name
+    if entry.is_symlink() or entry.is_junction():
+        raise ValueError("bundle path may not be a link")
+    candidate = entry.resolve(strict=True)
     if not candidate.is_relative_to(root) or not candidate.is_dir():
         raise ValueError("bundle is outside the configured inbox")
     return candidate
@@ -104,7 +108,7 @@ def _validate_and_receipt(
     receipts = get_settings().strategy_bundle_inbox.parent / "receipts"
     receipts.mkdir(parents=True, exist_ok=True)
     destination = receipts / f"{result.bundle_hash}-{execution_target}.json"
-    temporary = destination.with_suffix(f".tmp-{os.getpid()}")
+    temporary = destination.with_suffix(f".tmp-{uuid4().hex}")
     temporary.write_text(
         json.dumps(receipt, ensure_ascii=False, sort_keys=True, indent=2, default=str) + "\n",
         encoding="utf-8",
@@ -162,7 +166,7 @@ async def import_strategy_bundle(request: BundleImportRequest) -> dict[str, obje
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     receipt["execution_release"] = execution_release
     receipt_path = Path(str(receipt["receipt_path"]))
-    temporary = receipt_path.with_suffix(f".tmp-{os.getpid()}")
+    temporary = receipt_path.with_suffix(f".tmp-{uuid4().hex}")
     temporary.write_text(
         json.dumps(receipt, ensure_ascii=False, sort_keys=True, indent=2, default=str) + "\n",
         encoding="utf-8",

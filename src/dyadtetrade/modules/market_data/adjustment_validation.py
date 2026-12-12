@@ -48,7 +48,7 @@ def compare_adjusted_data(
     left = left.drop_duplicates("datetime", keep="last").set_index("datetime")
     right = right.drop_duplicates("datetime", keep="last").set_index("datetime")
     common = left.index.intersection(right.index)
-    joined = left.loc[common].join(right.loc[common], lsuffix="_raw", rsuffix="_adj")
+    joined = left.loc[common].add_suffix("_raw").join(right.loc[common].add_suffix("_adj"))
 
     volume_diff = (joined["volume_raw"] - joined["volume_adj"]).abs() > tolerance * joined[
         ["volume_raw", "volume_adj"]

@@ -4,7 +4,6 @@ import time
 from collections.abc import Iterable
 from datetime import datetime
 from math import isnan
-from typing import Any, cast
 from zoneinfo import ZoneInfo
 
 import numpy as np
@@ -77,11 +76,15 @@ def normalize_xtdata_frame(
         None,
     )
     raw_times = normalized.pop(time_column) if time_column else normalized.index
-    timestamps = _timestamps(raw_times, period=period)
     required = {"open", "high", "low", "close"}
     missing = sorted(required - set(normalized.columns))
     if missing:
         raise ValueError(f"XtData frame is missing required columns: {', '.join(missing)}")
+    if normalized.empty:
+        return []
+    timestamps = _timestamps(raw_times, period=period)
+    if timestamps.hasnans:
+        raise ValueError("XtData timestamps must not contain missing values")
     for column in CANONICAL_COLUMNS:
         if column not in normalized:
             normalized[column] = None
@@ -89,7 +92,8 @@ def normalize_xtdata_frame(
     numeric = normalized.apply(pd.to_numeric, errors="coerce")
     numeric_values = numeric.to_numpy(dtype=np.float64, na_value=np.nan)
     hashes = pd.util.hash_pandas_object(numeric, index=False, categorize=True).to_numpy()
-    epoch_ms = np.asarray(cast(Any, timestamps.tz_convert("UTC")).asi8) // 1_000_000
+    # The datetime index can use second, millisecond, microsecond or nanosecond storage.
+    epoch_ms = timestamps.tz_convert("UTC").as_unit("ms").astype("int64")
     trade_dates = np.asarray(timestamps.strftime("%Y%m%d"), dtype=np.int32)
     now = ingested_at if ingested_at is not None else time.time_ns() // 1_000_000
     records: list[BarRecord] = []

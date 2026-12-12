@@ -137,14 +137,13 @@ def tick_from_xtdata(
         timestamp = xt_timestamp(timestamp_value)
     else:
         timestamp = received_at or datetime.now(UTC)
-    status = (
-        TradingStatus.SUSPENDED if int(payload.get("volume", 0)) == 0 else TradingStatus.TRADING
-    )
+    volume = int(payload.get("volume", payload.get("pvolume", 0)) or 0)
+    status = TradingStatus.SUSPENDED if volume == 0 else TradingStatus.TRADING
     return Tick(
         symbol=symbol,
         timestamp=timestamp,
         last_price=decimal_field(payload, "lastPrice", "last_price"),
-        volume=int(payload.get("volume", 0)),
+        volume=volume,
         amount=decimal_field(payload, "amount", decimals=2),
         bid_price=tuple(
             Decimal(str(value)).quantize(Decimal("0.00000001"), rounding=ROUND_HALF_UP)

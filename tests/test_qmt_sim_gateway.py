@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -191,11 +190,14 @@ def test_restored_daily_usage_blocks_restart_limit_bypass(tmp_path: Path) -> Non
     second = SingleProcessLock(tmp_path / "single.lock")
     first.acquire()
     try:
-        if os.name == "nt":
-            with pytest.raises(RuntimeError, match="another QMT"):
-                second.acquire()
+        with pytest.raises(RuntimeError, match="another QMT"):
+            second.acquire()
+        with pytest.raises(RuntimeError, match="already held"):
+            first.acquire()
     finally:
         first.release()
+    second.acquire()
+    second.release()
 
 
 def test_qmt_sim_async_response_callbacks_cancel_and_reconcile(tmp_path: Path) -> None:

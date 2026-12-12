@@ -65,7 +65,7 @@ class PaperStrategyRunner:
         self.started_at: datetime | None = None
         self.stopped_at: datetime | None = None
         self.last_heartbeat: datetime | None = None
-        self._order_statuses: dict[str, str] = {}
+        self._order_statuses: dict[str, tuple[str, int]] = {}
         self._trade_ids: set[str] = set()
 
     def start(self) -> None:
@@ -118,6 +118,18 @@ class PaperStrategyRunner:
 
     def restore(self, state: StrategyState) -> None:
         self.strategy.restore(state)
+        # Events represented by the persisted strategy snapshot have already
+        # been dispatched. Do not deliver historical fills again after restart.
+        self._order_statuses = {
+            order.order_id: (order.status.value, order.filled_quantity)
+            for order in self.service.oms.orders.values()
+            if order.request.strategy_id == self.strategy.strategy_id
+        }
+        self._trade_ids = {
+            trade.trade_id
+            for trade in self.service.oms.trades.values()
+            if trade.strategy_id == self.strategy.strategy_id
+        }
 
     def status(self) -> dict[str, object]:
         return {
@@ -147,11 +159,16 @@ class PaperStrategyRunner:
 
     def _dispatch_order_and_trade_updates(self) -> None:
         for order in self.service.oms.orders.values():
-            status = order.status.value
+            if order.request.strategy_id != self.strategy.strategy_id:
+                continue
+            status = (order.status.value, order.filled_quantity)
             if self._order_statuses.get(order.order_id) != status:
                 self.strategy.on_order(self.context, order)
                 self._order_statuses[order.order_id] = status
         for trade in self.service.oms.trades.values():
-            if trade.trade_id not in self._trade_ids:
+            if (
+                trade.strategy_id == self.strategy.strategy_id
+                and trade.trade_id not in self._trade_ids
+            ):
                 self.strategy.on_trade(self.context, trade)
                 self._trade_ids.add(trade.trade_id)

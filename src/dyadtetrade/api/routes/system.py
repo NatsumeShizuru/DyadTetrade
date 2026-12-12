@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from dyadtetrade import __version__
 from dyadtetrade.api.routes.paper_trading import paper_runners, paper_service
 from dyadtetrade.api.routes.realtime import realtime_service
+from dyadtetrade.api.runtime import trading_engine_client
 from dyadtetrade.core.config import get_settings
 from dyadtetrade.core.observability import (
     PAPER_RECONCILED,
@@ -19,7 +20,6 @@ from dyadtetrade.core.observability import (
 from dyadtetrade.db.session import get_session
 from dyadtetrade.integrations.xtquant import get_xtquant_status
 from dyadtetrade.modules.registry import MODULES, ModuleInfo
-from dyadtetrade.trading.client import trading_engine_client
 
 router = APIRouter(tags=["system"])
 SessionDep = Annotated[AsyncSession, Depends(get_session)]

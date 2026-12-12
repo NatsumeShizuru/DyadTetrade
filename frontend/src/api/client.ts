@@ -714,6 +714,9 @@ export async function pushPaperBar(bar: object): Promise<PaperSnapshot> {
 export async function createPaperOrder(payload: object): Promise<void> {
   await api.post('/paper/orders', payload)
 }
+export async function cancelPaperOrder(orderId: string): Promise<void> {
+  await api.post('/paper/orders/' + encodeURIComponent(orderId) + '/cancel')
+}
 export async function fetchPaperStrategies(): Promise<PaperStrategyStatus[]> {
   return (await api.get<PaperStrategyStatus[]>('/paper/strategies')).data
 }

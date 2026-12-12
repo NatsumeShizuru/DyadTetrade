@@ -12,7 +12,16 @@ from dyadtetrade.modules.strategy.base import Strategy, StrategyContext
 class BuyAndHoldParameters(BaseModel):
     model_config = ConfigDict(extra="forbid")
     symbol: str = "600519.SH"
-    quantity: int = Field(default=100, gt=0)
+    quantity: int | None = Field(default=None, gt=0)
+    allocation_ratio: Decimal | None = Field(default=None, gt=0, le=1)
+
+    @model_validator(mode="after")
+    def validate_sizing(self) -> BuyAndHoldParameters:
+        if self.allocation_ratio is not None and self.quantity is not None:
+            raise ValueError("specify quantity or allocation_ratio, not both")
+        if self.allocation_ratio is None and self.quantity is None:
+            self.quantity = 100
+        return self
 
 
 class BuyAndHoldStrategy(Strategy):
@@ -24,7 +33,15 @@ class BuyAndHoldStrategy(Strategy):
     def on_bar(self, context: StrategyContext, bar: Bar) -> None:
         parameters = BuyAndHoldParameters.model_validate(self.parameters)
         if bar.symbol == parameters.symbol and not self.state.get("submitted"):
-            context.buy(bar.symbol, parameters.quantity)
+            if parameters.allocation_ratio is None:
+                assert parameters.quantity is not None
+                context.buy(bar.symbol, parameters.quantity)
+            else:
+                order = context.order_value(
+                    bar.symbol, context.get_cash() * parameters.allocation_ratio
+                )
+                if order is None:
+                    return
             self.state["submitted"] = True
 
 

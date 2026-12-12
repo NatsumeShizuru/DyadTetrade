@@ -1,16 +1,23 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from typing import Any
 
 import httpx
 
-from dyadtetrade.core.config import Settings, get_settings
+from dyadtetrade.core.config import ExecutionMode, Settings, get_settings
 
 
 class TradingEngineClient:
-    def __init__(self, settings: Settings | None = None) -> None:
+    def __init__(
+        self,
+        settings: Settings | None = None,
+        *,
+        paper_status: Callable[[], dict[str, object]] | None = None,
+    ) -> None:
         self.settings = settings or get_settings()
+        self._paper_status = paper_status
 
     @property
     def headers(self) -> dict[str, str]:
@@ -24,6 +31,21 @@ class TradingEngineClient:
         return {"X-Trading-Engine-Token": token} if token else {}
 
     def status(self) -> dict[str, object]:
+        mode = self.settings.execution_mode
+        if mode is ExecutionMode.PAPER and self._paper_status is not None:
+            return self._paper_status()
+        if mode in {ExecutionMode.PAPER, ExecutionMode.DISABLED}:
+            return {
+                "execution_mode": mode.value,
+                "connected": False,
+                "subscribed": False,
+                "account_healthy": False,
+                "engine_online": False,
+                "positions": [],
+                "orders": [],
+                "trades": [],
+                "risk_state": {"state": "HALTED", "reason": "No execution service configured"},
+            }
         try:
             # Loopback IPC should answer immediately. A short timeout keeps
             # readiness and monitoring fail-safe without blocking the API.
@@ -62,6 +84,8 @@ class TradingEngineClient:
         params: dict[str, Any] | None = None,
         timeout: float = 15,
     ) -> dict[str, object]:
+        if self.settings.execution_mode not in {ExecutionMode.QMT_SIM, ExecutionMode.QMT_LIVE}:
+            raise RuntimeError("QMT execution is unavailable in paper or disabled mode")
         try:
             async with httpx.AsyncClient(timeout=timeout, trust_env=False) as client:
                 response = await client.request(
@@ -81,6 +105,3 @@ class TradingEngineClient:
                 detail = response.text
             raise RuntimeError(f"trading engine {response.status_code}: {detail}")
         return dict(response.json())
-
-
-trading_engine_client = TradingEngineClient()

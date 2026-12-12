@@ -5,7 +5,7 @@
 > 已在实盘候选版本收敛前归档，仅作为历史快照。
 
 > 本文件已按 2026-07-12 最终磁盘状态刷新。完整技术手册见
-> [`DYADTETRADE_TECHNICAL_MANUAL.md`](DYADTETRADE_TECHNICAL_MANUAL.md)。
+> [`DYADTETRADE_TECHNICAL_MANUAL.md`](../../DYADTETRADE_TECHNICAL_MANUAL.md)。
 
 ## 本轮落地范围
 

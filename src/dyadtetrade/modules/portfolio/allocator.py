@@ -4,7 +4,7 @@ import importlib
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
-from decimal import ROUND_FLOOR, Decimal
+from decimal import Decimal
 from typing import Any, Literal
 
 import numpy as np
@@ -113,8 +113,10 @@ def allocate(
         elif method == "mean_variance":
             objective = cp.Maximize(expected @ variable - 5 * cp.quad_form(variable, covariance))
         else:
-            volatility = np.sqrt(np.diag(covariance))
-            objective = cp.Maximize(volatility @ variable - 5 * cp.quad_form(variable, covariance))
+            asset_volatility = np.sqrt(np.diag(covariance))
+            objective = cp.Maximize(
+                asset_volatility @ variable - 5 * cp.quad_form(variable, covariance)
+            )
         problem = cp.Problem(objective, constraints_list)
         problem.solve(solver=cp.CLARABEL)
         if variable.value is None:
@@ -241,49 +243,48 @@ def generate_order_intents(
     constraints: PortfolioConstraints | None = None,
 ) -> list[PortfolioOrderIntent]:
     constraints = constraints or PortfolioConstraints()
-    candidates: list[tuple[str, float, float, int, float]] = []
-    lot_sizes = lot_sizes if lot_sizes is not None else pd.Series(100, index=target_weights.index)
+    if not np.isfinite(total_assets) or total_assets <= 0:
+        raise ValueError("total_assets must be finite and positive")
+    if not np.isfinite(constraints.turnover_limit) or constraints.turnover_limit < 0:
+        raise ValueError("turnover_limit must be finite and non-negative")
+    if not target_weights.index.is_unique:
+        raise ValueError("duplicate target symbol")
+    assets = Decimal(str(total_assets))
+    candidates: list[tuple[str, Decimal, Decimal, int, float]] = []
     for symbol, weight_value in target_weights.items():
         symbol_text = str(symbol)
         weight = float(weight_value)
         current = float(current_values.get(symbol_text, 0.0))
         price = float(prices.get(symbol_text, 0.0))
-        lot = int(lot_sizes.get(symbol_text, 100))
+        lot = int(lot_sizes.get(symbol_text, 100)) if lot_sizes is not None else 100
+        if not np.isfinite([weight, current, price]).all():
+            raise ValueError(f"non-finite rebalancing input for {symbol_text}")
         if price <= 0 or lot <= 0:
             continue
-        difference = total_assets * weight - current
-        if abs(difference) < constraints.min_trade_value:
+        difference = assets * Decimal(str(weight)) - Decimal(str(current))
+        if abs(difference) < Decimal(str(constraints.min_trade_value)):
             continue
-        if abs(difference) / total_assets < constraints.min_rebalance_weight:
+        if abs(difference) / assets < Decimal(str(constraints.min_rebalance_weight)):
             continue
-        quantity = (
-            int(
-                (Decimal(str(abs(difference))) / Decimal(str(price)) / lot).to_integral_value(
-                    rounding=ROUND_FLOOR
-                )
-            )
-            * lot
-        )
-        if quantity:
-            candidates.append((symbol_text, difference, price, lot, weight))
+        candidates.append((symbol_text, difference, Decimal(str(price)), lot, weight))
     intents: list[PortfolioOrderIntent] = []
-    remaining_turnover = max(constraints.turnover_limit, 0) * total_assets
-    for symbol_text, difference, price, lot, weight in sorted(
+    remaining_turnover = Decimal(str(constraints.turnover_limit)) * assets
+    for symbol_text, difference, unit_price, lot, weight in sorted(
         candidates, key=lambda item: (item[1] > 0, item[0])
     ):
-        desired_quantity = int(abs(difference) / price / lot) * lot
-        affordable_quantity = int(remaining_turnover / price / lot) * lot
-        quantity = min(desired_quantity, affordable_quantity)
-        if quantity <= 0:
+        # Use the same exact currency units for target and remaining budget.
+        budget = min(abs(difference), remaining_turnover)
+        quantity = int(budget // (unit_price * lot)) * lot
+        estimated_value = unit_price * quantity
+        if not quantity or estimated_value < Decimal(str(constraints.min_trade_value)):
             continue
-        estimated_value = quantity * price
         intents.append(
             PortfolioOrderIntent(
                 symbol_text,
                 Direction.BUY if difference > 0 else Direction.SELL,
                 quantity,
                 weight,
-                estimated_value,
+                float(estimated_value),
             )
         )
         remaining_turnover -= estimated_value

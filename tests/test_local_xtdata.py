@@ -67,6 +67,23 @@ def test_normalizer_uses_named_fields_and_utc_epoch_without_mutating_input() -> 
     assert records[0].source_hash
 
 
+@pytest.mark.parametrize("unit", ["s", "ms", "us", "ns"])
+def test_normalizer_preserves_epoch_unit_and_local_date(unit: str) -> None:
+    stamp = pd.Timestamp("2026-07-17 00:01:00", tz=CHINA_TZ).as_unit(unit)
+    frame = pd.DataFrame([dict.fromkeys(("open", "high", "low", "close"), 10)], index=[stamp])
+    (record,) = normalize_xtdata_frame(frame, symbol="600000.SH", period="1m")
+    assert (record.ts, record.trade_date) == (ts("20260717000100"), 20260717)
+    assert normalize_xtdata_frame(frame.iloc[:0], symbol="600000.SH", period="1m") == []
+
+
+def test_normalizer_preserves_millisecond_fraction() -> None:
+    frame = pd.DataFrame(
+        [{"time": "20260717093100123", "open": 10, "high": 10, "low": 10, "close": 10}]
+    )
+    (record,) = normalize_xtdata_frame(frame, symbol="600000.SH", period="1m")
+    assert record.ts == ts("20260717093100") + 123
+
+
 def test_quality_reports_hard_ohlc_and_calendar_failures() -> None:
     invalid = BarRecord(
         symbol="BAD",

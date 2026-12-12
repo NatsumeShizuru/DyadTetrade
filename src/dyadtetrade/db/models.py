@@ -486,6 +486,7 @@ class PaperAccountRecord(Base):
     frozen_cash: Mapped[Decimal] = mapped_column(Numeric(24, 8), default=Decimal("0"))
     status: Mapped[str] = mapped_column(String(24), default="active", index=True)
     last_reconciled_at: Mapped[datetime | None] = mapped_column(DateTime)
+    runtime_json: Mapped[str | None] = mapped_column(Text)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, default=datetime.now, onupdate=datetime.now
     )

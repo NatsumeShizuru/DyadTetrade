@@ -74,3 +74,15 @@ def test_paper_strategy_api_start_status_stop_never_exposes_live_send() -> None:
         stopped = client.post("/api/v1/paper/strategies/api-paper-strategy/stop")
         assert stopped.status_code == 200
         assert stopped.json()["running"] is False
+
+
+def test_research_allocation_ratio_is_sized_on_the_local_paper_account() -> None:
+    service = PaperTradingService(initial_cash=Decimal("100000"))
+    runner = PaperStrategyRunner(
+        service, "buy_and_hold", "ratio-test", {"symbol": "510300.SH", "allocation_ratio": 0.1}
+    )
+    runner.start()
+    first = datetime(2026, 1, 5, 9, 31, tzinfo=UTC)
+    runner.on_bars(first, [bar(first)])
+    assert service.oms.active_orders()[0].request.quantity == 1000
+    assert service.snapshot()["mode"] == "paper"

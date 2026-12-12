@@ -3,7 +3,7 @@ import {
   Activity, Download, Landmark, RefreshCw, Search, ShieldCheck, TrendingUp, WalletCards,
 } from 'lucide-react'
 import {
-  cancelQmtOrder, connectExecution, deliveryStatementExportUrl, fetchAccountMonitor,
+  cancelPaperOrder, cancelQmtOrder, connectExecution, deliveryStatementExportUrl, fetchAccountMonitor,
   fetchDeliveryStatements, fetchExecutionSnapshot, fetchRealtimeStatus, fetchStrategyMonitor,
   fetchStrategyRuntimeDetail, fetchExecutionRiskPolicy, reconcileExecution,
   updateExecutionRiskPolicy, updateExecutionRiskState,
@@ -59,25 +59,26 @@ export function TradingPage() {
       .catch((reason: unknown) => setMessage(reason instanceof Error ? reason.message : '交割单查询失败'))
   }, [activePanel, deliveryEnd, deliveryStart])
 
-  if (loading && !data) return <p className="empty terminal-loading">正在读取真实账户、持仓与策略状态…</p>
+  if (loading && !data) return <p className="empty terminal-loading">正在读取账户、持仓与策略状态…</p>
   if (!data) return <div className="alert">交易驾驶舱不可用：{error}</div>
 
   const { execution, account, realtime, strategies } = data
+  const isPaper = execution.execution_mode === 'paper'
   const risk = execution.risk_state ?? { state: 'RECOVERY', reason: '交易引擎未返回状态' }
   const positionRows = execution.positions as GenericRow[]
   const orderRows = execution.orders as GenericRow[]
   const tradeRows = execution.trades as GenericRow[]
-  const activeOrders = execution.orders.filter((row) => !['FILLED', 'CANCELLED', 'REJECTED'].includes(String(row.status ?? '')))
+  const activeOrders = execution.orders.filter((row) => !['FILLED', 'CANCELLED', 'REJECTED', 'RISK_REJECTED'].includes(String(row.status ?? '')))
   const availableCash = execution.assets?.available_cash ?? account.capital.available_cash
   const frozenCash = execution.assets?.frozen_cash ?? '0'
   const marketValue = account.capital.market_value
   const reportedTotalAssets = Number(execution.assets?.total_assets ?? account.capital.total_assets ?? 0)
-  const calculatedTotalAssets = Number(availableCash ?? 0) + Number(marketValue ?? 0)
+  const calculatedTotalAssets = Number(availableCash ?? 0) + Number(frozenCash) + Number(marketValue ?? 0)
   const assetFallback = reportedTotalAssets <= 0 && calculatedTotalAssets > 0
   const totalAssets = assetFallback ? calculatedTotalAssets : reportedTotalAssets
   const unrealizedPnl = account.capital.unrealized_pnl
   const pnlPositive = Number(unrealizedPnl) >= 0
-  const accountReady = Boolean(execution.engine_online && execution.connected && execution.subscribed && execution.account_healthy)
+  const accountReady = Boolean(execution.engine_online && execution.account_healthy && (isPaper || (execution.connected && execution.subscribed)))
   const grossExposure = totalAssets > 0 ? Number(marketValue) / totalAssets : account.capital.gross_exposure
   const cashRatio = totalAssets > 0 ? Number(availableCash) / totalAssets : account.capital.cash_ratio
   const largestPositionValue = Math.max(0, ...account.positions.map((row) => Number(row.market_value ?? 0)))
@@ -123,7 +124,16 @@ export function TradingPage() {
     { key: 'direction', title: '方向', render: (row) => display(row, 'direction') },
     { key: 'status', title: '状态', render: (row) => display(row, 'status') },
     { key: 'quantity', title: '委托 / 已成', render: (row) => `${display(row, 'quantity')} / ${display(row, 'filled_quantity')}` },
-    { key: 'action', title: '操作', render: (row) => row.qmt_order_id ? <ConfirmAction label="撤单" onConfirm={async () => { await cancelQmtOrder(Number(row.qmt_order_id)); await refresh() }} /> : '—' },
+    { key: 'action', title: '操作', render: (row) => {
+      if (isPaper) {
+        if (!row.order_id || !['SUBMITTED', 'PARTIALLY_FILLED', 'CANCELLING'].includes(String(row.status))) return '—'
+        return <ConfirmAction key={String(row.order_id)} label="撤销模拟单" disabled={controlBusy}
+          onConfirm={() => runControlAction(() => cancelPaperOrder(String(row.order_id)), '模拟委托已撤销。')} />
+      }
+      return row.qmt_order_id
+        ? <ConfirmAction key={String(row.qmt_order_id)} label="撤单" onConfirm={async () => { await cancelQmtOrder(Number(row.qmt_order_id)); await refresh() }} />
+        : '—'
+    } },
   ]
   const tradeColumns: Array<Column<GenericRow>> = [
     { key: 'time', title: '成交时间', render: (row) => localTime(row.timestamp) },
@@ -147,19 +157,19 @@ export function TradingPage() {
   return <section className="trading-overview" aria-label="DyadTetrade 交易终端">
     <header className="cockpit-header">
       <div className="cockpit-heading">
-        <span>LIVE OPERATIONS</span>
-        <div><h1>交易驾驶舱</h1><small>真实账户资金、持仓、策略与风控总览</small></div>
+        <span>{isPaper ? 'PAPER TRADING' : 'TRADING OPERATIONS'}</span>
+        <div><h1>交易驾驶舱</h1><small>{isPaper ? '本机模拟资金、持仓、策略与风控总览' : '账户资金、持仓、策略与风控总览'}</small></div>
       </div>
       <div className="cockpit-actions">
         <button className="cockpit-refresh" disabled={loading} onClick={() => void refresh()} title="刷新账户总览"><RefreshCw size={18} />刷新</button>
-        <ExecutionControls
+        {!isPaper && <ExecutionControls
           execution={execution}
           risk={risk}
           busy={controlBusy}
           onActivate={() => runControlAction(connectExecution, execution.execution_mode === 'qmt_live' ? '实盘账户已连接并完成对账。' : '模拟账户已连接并完成对账。')}
           onReconcile={() => runControlAction(reconcileExecution, '账户、委托与成交已完成对账。')}
           onHalt={() => runControlAction(() => updateExecutionRiskState('HALTED', 'operator activated Kill Switch'), 'Kill Switch 已触发，新委托已停止。')}
-        />
+        />}
       </div>
     </header>
     {(error || message) && <div className={error ? 'terminal-message error' : 'terminal-message'}>{error || message}<button onClick={() => setMessage('')}>关闭</button></div>}
@@ -167,16 +177,16 @@ export function TradingPage() {
     <main className="cockpit-scroll">
       <section className="account-overview-card" aria-label="账户资金总览">
         <div className="section-heading">
-          <div><span>QMT ACCOUNT</span><h2>账户 {execution.account ?? '—'}</h2></div>
-          <div className="account-badges"><StatusBadge label={execution.execution_mode === 'qmt_live' ? '实盘流程' : execution.execution_mode} ok={execution.execution_mode === 'qmt_live'} /><StatusBadge label={accountReady ? '账户在线' : '账户未就绪'} ok={accountReady} /></div>
+          <div><span>{isPaper ? 'PAPER ACCOUNT' : 'QMT ACCOUNT'}</span><h2>账户 {execution.account ?? '—'}</h2></div>
+          <div className="account-badges"><StatusBadge label={isPaper ? '本地模拟' : execution.execution_mode === 'qmt_live' ? '实盘流程' : execution.execution_mode} ok={accountReady} /><StatusBadge label={accountReady ? (isPaper ? '账本已就绪' : '账户在线') : '账户未就绪'} ok={accountReady} /></div>
         </div>
         <div className="account-metric-grid">
-          <article className="primary-metric"><WalletCards /><span>总资产</span><strong>{formatMoney(totalAssets)}</strong><small>{assetFallback ? '券商总资产为 0，按持仓市值 + 可用资金估算' : '账户资产实时快照'}</small></article>
+          <article className="primary-metric"><WalletCards /><span>总资产</span><strong>{formatMoney(totalAssets)}</strong><small>{assetFallback ? '按持仓市值 + 可用及冻结资金估算' : '账户资产实时快照'}</small></article>
           <article><Landmark /><span>可用资金</span><strong>{formatMoney(availableCash)}</strong><small>冻结 {formatMoney(frozenCash)}</small></article>
           <article><TrendingUp /><span>持仓市值</span><strong>{formatMoney(marketValue)}</strong><small>{positionRows.length} 个持仓标的</small></article>
           <article className={pnlPositive ? 'metric-positive' : 'metric-negative'}><Activity /><span>持仓浮盈亏</span><strong>{formatMoney(unrealizedPnl)}</strong><small>成本 {formatMoney(account.capital.cost_value)}</small></article>
           <article><ShieldCheck /><span>总敞口</span><strong>{formatPercent(grossExposure)}</strong><small>最大单仓 {formatPercent(largestPositionWeight)}</small></article>
-          <article><WalletCards /><span>现金占比</span><strong>{formatPercent(cashRatio)}</strong><small>仅使用账户真实可用资金</small></article>
+          <article><WalletCards /><span>现金占比</span><strong>{formatPercent(cashRatio)}</strong><small>按可用资金计算</small></article>
         </div>
       </section>
 
@@ -185,8 +195,8 @@ export function TradingPage() {
           <div className="section-heading compact"><div><span>EXECUTION</span><h2>交易与风控状态</h2></div><StatusBadge label={risk.state} ok={risk.state === 'NORMAL'} tone={risk.state === 'HALTED' ? 'danger' : 'warning'} /></div>
           <dl className="operations-status-list">
             <div><dt>交易引擎</dt><dd className={execution.engine_online ? 'positive' : 'negative'}>{execution.engine_online ? '运行中' : '离线'}</dd></div>
-            <div><dt>QMT 连接 / 订阅</dt><dd>{execution.connected ? '已连接' : '未连接'} / {execution.subscribed ? '已订阅' : '未订阅'}</dd></div>
-            <div><dt>行情状态</dt><dd className={realtime.market_fresh ? 'positive' : 'negative'}>{realtime.market_fresh ? '实时' : '陈旧'} · {realtime.quote_age_seconds == null ? '—' : `${formatQuantity(realtime.quote_age_seconds, 1)} 秒`}</dd></div>
+            <div><dt>QMT 连接 / 订阅</dt><dd>{isPaper ? '模拟模式无需连接' : [execution.connected ? '已连接' : '未连接', execution.subscribed ? '已订阅' : '未订阅'].join(' / ')}</dd></div>
+            <div><dt>行情状态</dt><dd className={realtime.market_fresh ? 'positive' : 'negative'}>{realtime.market_fresh ? '实时' : isPaper ? '等待行情' : '陈旧'} · {realtime.quote_age_seconds == null ? '—' : `${formatQuantity(realtime.quote_age_seconds, 1)} 秒`}</dd></div>
             <div><dt>活动委托</dt><dd>{activeOrders.length} 笔</dd></div>
             <div><dt>最后对账</dt><dd>{localTime(execution.last_reconciled_at)}</dd></div>
             <div><dt>执行股票池</dt><dd>{execution.execution_universe?.symbol_count ?? '—'} 只</dd></div>
@@ -214,9 +224,9 @@ export function TradingPage() {
           <button className={activePanel === 'positions' ? 'active' : ''} onClick={() => setActivePanel('positions')}>持仓 <span>{positionRows.length}</span></button>
           <button className={activePanel === 'orders' ? 'active' : ''} onClick={() => setActivePanel('orders')}>委托 <span>{activeOrders.length}</span></button>
           <button className={activePanel === 'trades' ? 'active' : ''} onClick={() => setActivePanel('trades')}>成交 <span>{tradeRows.length}</span></button>
-          <button className={activePanel === 'delivery' ? 'active' : ''} onClick={() => setActivePanel('delivery')}>交割单</button>
+          {!isPaper && <button className={activePanel === 'delivery' ? 'active' : ''} onClick={() => setActivePanel('delivery')}>交割单</button>}
           <button className={activePanel === 'strategies' ? 'active' : ''} onClick={() => setActivePanel('strategies')}>策略详情 <span>{strategies.running_count}</span></button>
-          <button className={activePanel === 'risk' ? 'active' : ''} onClick={() => setActivePanel('risk')}>风控参数</button>
+          {!isPaper && <button className={activePanel === 'risk' ? 'active' : ''} onClick={() => setActivePanel('risk')}>风控参数</button>}
         </div>
         <div className="portfolio-content">
           {activePanel === 'positions' && <DataTable rows={positionRows} columns={positionColumns} empty="当前账户无持仓" />}

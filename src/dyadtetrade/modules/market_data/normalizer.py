@@ -284,7 +284,7 @@ def normalize_tick(
     result = result.dropna(subset=["last_price"])
     datetime_index = pd.DatetimeIndex(result.index)
     dates = pd.Series(datetime_index.strftime("%Y%m%d"), index=result.index)
-    valid_dates = pd.Series(datetime_index.weekday < 5, index=result.index)
+    valid_dates = pd.Series(datetime_index.day_of_week < 5, index=result.index)
     if expected_days is not None:
         valid_dates &= dates.isin(set(expected_days))
     result = result.loc[valid_dates]

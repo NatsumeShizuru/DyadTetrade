@@ -45,6 +45,7 @@ async def _upgrade_sqlite_schema(connection: AsyncConnection) -> None:
     and performs additive, data-preserving upgrades.
     """
     upgrades: dict[str, dict[str, str]] = {
+        "paper_accounts": {"runtime_json": "TEXT"},
         "instruments": {
             "industry": "VARCHAR(128)",
             "list_date": "VARCHAR(8)",

@@ -13,6 +13,7 @@ from sqlalchemy import and_, desc, func, select
 
 from dyadtetrade.api.routes.paper_trading import paper_runners, paper_service
 from dyadtetrade.api.routes.realtime import realtime_service
+from dyadtetrade.api.runtime import trading_engine_client
 from dyadtetrade.core.config import get_settings
 from dyadtetrade.db.models import (
     AuditEventRecord,
@@ -34,7 +35,6 @@ from dyadtetrade.modules.monitoring import (
 )
 from dyadtetrade.modules.monitoring.market_session import CHINA_TZ
 from dyadtetrade.modules.realtime import xtdata_subscription_service
-from dyadtetrade.trading.client import trading_engine_client
 
 router = APIRouter(tags=["monitoring"])
 

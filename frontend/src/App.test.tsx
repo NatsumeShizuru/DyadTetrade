@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { expect, test, vi } from 'vitest'
 import App from './App'
+import { cancelPaperOrder, cancelQmtOrder, fetchExecutionSnapshot } from './api/client'
 
 const { execution, realtime, subscription, startWholeSubscription, stopSubscriptions } = vi.hoisted(() => ({
   execution: {
@@ -71,7 +72,7 @@ vi.mock('./api/client', () => ({
   startXtDataSingleSubscription: vi.fn().mockResolvedValue(subscription),
   startXtDataWholeSubscription: startWholeSubscription,
   stopXtDataSubscriptions: stopSubscriptions,
-  cancelQmtOrder: vi.fn(), connectExecution: vi.fn(), reconcileExecution: vi.fn(), submitQmtOrder: vi.fn(), updateExecutionRiskState: vi.fn(),
+  cancelPaperOrder: vi.fn(), cancelQmtOrder: vi.fn(), connectExecution: vi.fn(), reconcileExecution: vi.fn(), submitQmtOrder: vi.fn(), updateExecutionRiskState: vi.fn(),
 }))
 
 test('uses four trading-only primary entries and trading cockpit is the default', async () => {
@@ -141,4 +142,35 @@ test('trading cockpit exposes account overview, delivery statements and strategy
   expect(screen.getByText('导出 CSV')).toBeInTheDocument()
   fireEvent.click(screen.getByRole('button', { name: /策略详情/ }))
   expect((await screen.findAllByText('alpha_rotation')).length).toBeGreaterThan(0)
+})
+
+test('paper balances never present broker controls or delivery statements', async () => {
+  vi.mocked(fetchExecutionSnapshot).mockResolvedValueOnce({
+    execution_mode: 'paper', connected: false, subscribed: false, account_healthy: true,
+    engine_online: true, account: 'paper', positions: [], trades: [],
+    orders: [{ status: 'RISK_REJECTED' }],
+    assets: { cash: '1030', available_cash: '1000', frozen_cash: '30', positions_value: '0', total_assets: '1030' },
+  })
+  render(<App />)
+  expect(await screen.findByText('本地模拟')).toBeInTheDocument()
+  expect(screen.getByText('账本已就绪')).toBeInTheDocument()
+  expect(screen.getByText(/1,030.00/)).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: '委托 0' })).toBeInTheDocument()
+  expect(screen.queryByRole('region', { name: '交易控制' })).not.toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: '交割单' })).not.toBeInTheDocument()
+})
+
+test('a simulated cancellation uses only the paper API after confirmation', async () => {
+  vi.mocked(fetchExecutionSnapshot).mockResolvedValueOnce({
+    execution_mode: 'paper', connected: false, subscribed: false, account_healthy: true,
+    engine_online: true, account: 'paper', positions: [], trades: [],
+    orders: [{ order_id: 'sim-1', status: 'PARTIALLY_FILLED', quantity: 200, filled_quantity: 100 }],
+  })
+  render(<App />)
+  fireEvent.click(await screen.findByRole('button', { name: '委托 1' }))
+  fireEvent.click(screen.getByRole('button', { name: '撤销模拟单' }))
+  expect(cancelPaperOrder).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('button', { name: '再次确认' }))
+  await waitFor(() => expect(cancelPaperOrder).toHaveBeenCalledWith('sim-1'))
+  expect(cancelQmtOrder).not.toHaveBeenCalled()
 })

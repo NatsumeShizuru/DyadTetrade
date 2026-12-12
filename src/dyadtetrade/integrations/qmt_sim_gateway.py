@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-import os
+import sys
 import threading
 from collections import deque
 from collections.abc import Callable
@@ -10,7 +10,7 @@ from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from random import SystemRandom
-from typing import Any, Protocol, cast
+from typing import Any, BinaryIO, Protocol, cast
 from zoneinfo import ZoneInfo
 
 from dyadtetrade.core.config import ExecutionMode, Settings, get_settings
@@ -96,36 +96,44 @@ class QmtSubmission:
 class SingleProcessLock:
     def __init__(self, path: Path) -> None:
         self.path = path
-        self._handle: Any = None
+        self._handle: BinaryIO | None = None
 
     def acquire(self) -> None:
+        if self._handle is not None:
+            raise RuntimeError("QMT trading gateway lock is already held")
         self.path.parent.mkdir(parents=True, exist_ok=True)
         handle = self.path.open("a+b")
-        handle.seek(0)
-        if os.name == "nt":
-            import msvcrt
+        try:
+            if sys.platform == "win32":
+                import msvcrt
 
-            try:
+                handle.seek(0)
                 msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-            except OSError as exc:
-                handle.close()
-                raise RuntimeError("another QMT trading gateway process is active") from exc
+            else:
+                import fcntl
+
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            handle.close()
+            raise RuntimeError("another QMT trading gateway process is active") from exc
         self._handle = handle
 
     def release(self) -> None:
-        handle = self._handle
-        if handle is None:
+        if self._handle is None:
             return
-        if os.name == "nt":
-            import msvcrt
+        handle, self._handle = self._handle, None
+        try:
+            if sys.platform == "win32":
+                import msvcrt
 
-            handle.seek(0)
-            try:
+                handle.seek(0)
                 msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-            except OSError:
-                pass
-        handle.close()
-        self._handle = None
+            else:
+                import fcntl
+
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        finally:
+            handle.close()
 
 
 class QmtSimSafety:

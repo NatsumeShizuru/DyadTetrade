@@ -24,7 +24,6 @@ from dyadtetrade.core.config import get_settings
 from dyadtetrade.core.logging import configure_logging, request_id_context
 from dyadtetrade.core.observability import HTTP_LATENCY, HTTP_REQUESTS
 from dyadtetrade.db.session import SessionFactory, initialize_database
-from dyadtetrade.domain import Bar, Tick
 from dyadtetrade.modules.paper_trading.repository import (
     recover_paper_runners,
     recover_paper_state,
@@ -43,10 +42,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await recover_paper_state(session, paper_service)
         paper_runners.update(await recover_paper_runners(session, paper_service))
 
-    async def dispatch_realtime(ticks: list[Tick], bars: list[Bar]) -> None:
-        await handle_realtime_batch(ticks, bars)
-
-    realtime_service.add_handler(dispatch_realtime)
+    realtime_service.add_handler(handle_realtime_batch)
     await realtime_service.start()
     try:
         yield

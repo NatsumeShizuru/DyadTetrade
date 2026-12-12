@@ -1,1 +1,1 @@
--e .[trading,research,dev]
+-e .[trading,dev]

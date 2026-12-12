@@ -3,6 +3,8 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import math
+import sys
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
@@ -10,6 +12,9 @@ from pathlib import Path
 from typing import Any, Literal
 
 from jsonschema import Draft202012Validator, FormatChecker
+from jsonschema.exceptions import SchemaError
+from referencing import Registry
+from referencing.exceptions import Unresolvable
 
 REQUIRED_BUNDLE_FILES = frozenset(
     {
@@ -61,12 +66,31 @@ class BundleValidation:
     validated_at: str
 
 
-def _project_root() -> Path:
-    return Path(__file__).resolve().parents[3]
+def _schema_path() -> Path:
+    name = "strategy-release-bundle.schema.json"
+    checkout = Path(__file__).resolve().parents[3] / "contracts" / name
+    if checkout.is_file():
+        return checkout
+    return Path(sys.prefix) / "share" / "dyadtetrade" / "contracts" / name
+
+
+def _reject_nonfinite(value: str) -> None:
+    raise ValueError(f"non-finite JSON number in release: {value}")
+
+
+def _finite_float(value: str) -> float:
+    number = float(value)
+    if not math.isfinite(number):
+        _reject_nonfinite(value)
+    return number
 
 
 def _load_json(path: Path) -> dict[str, Any]:
-    payload: object = json.loads(path.read_text(encoding="utf-8"))
+    payload: object = json.loads(
+        path.read_text(encoding="utf-8"),
+        parse_constant=_reject_nonfinite,
+        parse_float=_finite_float,
+    )
     if not isinstance(payload, dict):
         raise ValueError(f"expected JSON object: {path.name}")
     return payload
@@ -113,7 +137,7 @@ def _validate_checksums(bundle: Path, files: set[str]) -> str:
 
 
 def _validate_manifest(bundle: Path) -> dict[str, Any]:
-    schema = _load_json(_project_root() / "contracts" / "strategy-release-bundle.schema.json")
+    schema = _load_json(_schema_path())
     Draft202012Validator.check_schema(schema)
     manifest = _load_json(bundle / "manifest.json")
     validator = Draft202012Validator(schema, format_checker=FormatChecker())
@@ -129,7 +153,15 @@ def _validate_manifest(bundle: Path) -> dict[str, Any]:
 
 def _validate_artifact_consistency(bundle: Path, manifest: Mapping[str, Any]) -> None:
     parameters_schema = _load_json(bundle / "parameters.schema.json")
-    Draft202012Validator.check_schema(parameters_schema)
+    try:
+        Draft202012Validator.check_schema(parameters_schema)
+        # Bundles are self-contained. Validation must not download schemas.
+        validator = Draft202012Validator(parameters_schema, registry=Registry())
+        valid = validator.is_valid(manifest["parameters"])
+    except (SchemaError, Unresolvable) as exc:
+        raise ValueError("invalid or unresolved parameters.schema.json") from exc
+    if not valid:
+        raise ValueError("parameters do not match parameters.schema.json")
     required_data = _load_json(bundle / "required_data.json")
     if required_data.get("capabilities") != manifest["required_data_capabilities"]:
         raise ValueError("required_data.json does not match the manifest")
@@ -141,6 +173,10 @@ def _validate_artifact_consistency(bundle: Path, manifest: Mapping[str, Any]) ->
         if summary.get(key) != evidence[key]:
             raise ValueError(f"backtest_summary.json does not match the manifest: {key}")
     data_manifest = _load_json(bundle / "data_manifest.json")
+    if manifest["approval_status"] in ("live_candidate", "live_approved") and data_manifest.get(
+        "classification"
+    ) in ("SYNTHETIC", "SYNTHETIC DATA"):
+        raise ValueError("synthetic backtests cannot be approved for live trading")
     if data_manifest.get("data_fingerprint") != evidence["data_fingerprint"]:
         raise ValueError("data_manifest.json does not match the backtest data fingerprint")
     limitations = (bundle / "limitations.md").read_text(encoding="utf-8")
@@ -170,7 +206,7 @@ def _validate_risk_budget(manifest: Mapping[str, Any], policy: BundleImportPolic
         value = actual.get(name)
         if not isinstance(value, int | float) or isinstance(value, bool):
             raise ValueError(f"risk budget field is missing or non-numeric: {name}")
-        if float(value) > float(maximum):
+        if not math.isfinite(value) or float(value) > float(maximum):
             raise ValueError(f"risk budget exceeds import policy: {name}")
 
 

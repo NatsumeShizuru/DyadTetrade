@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -63,8 +64,11 @@ class RiskEngine:
         account: Account,
         market: Bar | None,
         now: datetime,
+        active_orders: Sequence[Order] = (),
     ) -> RiskResult:
-        rejected = self._pretrade_rejection(request, account=account, market=market, now=now)
+        rejected = self._pretrade_rejection(
+            request, account=account, market=market, now=now, active_orders=active_orders
+        )
         if rejected is not None:
             self.consecutive_rejections += 1
             if self.consecutive_rejections >= self.limits.max_consecutive_rejections:
@@ -76,7 +80,7 @@ class RiskEngine:
         self.daily_order_count += 1
         self.consecutive_rejections = 0
         assert market is not None
-        self.daily_turnover += market.close * request.quantity
+        self.daily_turnover += self._order_value(request, market)
         return RiskResult(True, "OK", "accepted", now)
 
     def monitor_intraday(
@@ -157,6 +161,10 @@ class RiskEngine:
         self.consecutive_cancels = 0
         self._idempotency_keys.clear()
 
+    @staticmethod
+    def _order_value(request: OrderRequest, market: Bar) -> Decimal:
+        return max(market.close, request.limit_price or market.close) * request.quantity
+
     def _pretrade_rejection(
         self,
         request: OrderRequest,
@@ -164,6 +172,7 @@ class RiskEngine:
         account: Account,
         market: Bar | None,
         now: datetime,
+        active_orders: Sequence[Order],
     ) -> tuple[str, str] | None:
         switches = self.switches
         if switches.global_stop or switches.cancel_only:
@@ -194,7 +203,7 @@ class RiskEngine:
             return "DUPLICATE_ORDER", "idempotency key has already been accepted"
         if request.quantity > self.limits.max_order_quantity:
             return "MAX_QUANTITY", "order quantity exceeds risk limit"
-        order_value = market.close * request.quantity
+        order_value = self._order_value(request, market)
         if order_value > self.limits.max_order_value:
             return "MAX_ORDER_VALUE", "order value exceeds risk limit"
         if self.daily_order_count >= self.limits.max_daily_orders:
@@ -208,10 +217,25 @@ class RiskEngine:
             current_symbol_value = (
                 current_position.market_value if current_position else Decimal("0")
             )
-            projected_symbol_weight = (current_symbol_value + order_value) / account.total_assets
+            # Pending sales do not reduce exposure before execution. Buy reserves
+            # include the fee cushion and are released on fills or cancellation.
+            pending = [
+                order
+                for order in active_orders
+                if order.request.account_id == request.account_id
+                and order.request.direction is Direction.BUY
+            ]
+            symbol_reserve = sum(
+                order.frozen_cash for order in pending if order.request.symbol == request.symbol
+            )
+            projected_symbol_weight = (
+                current_symbol_value + symbol_reserve + order_value
+            ) / account.total_assets
             if projected_symbol_weight > self.limits.max_symbol_weight:
                 return "MAX_SYMBOL_WEIGHT", "projected symbol weight exceeds risk limit"
-            projected_total_weight = (account.positions_value + order_value) / account.total_assets
+            projected_total_weight = (
+                account.positions_value + sum(order.frozen_cash for order in pending) + order_value
+            ) / account.total_assets
             if projected_total_weight > self.limits.max_total_position_weight:
                 return "MAX_TOTAL_POSITION", "projected total position exceeds risk limit"
             industry = self.industries.get(request.symbol)
@@ -222,7 +246,13 @@ class RiskEngine:
                     if self.industries.get(symbol) == industry
                 )
                 if (
-                    industry_value + order_value
+                    industry_value
+                    + sum(
+                        order.frozen_cash
+                        for order in pending
+                        if self.industries.get(order.request.symbol) == industry
+                    )
+                    + order_value
                 ) / account.total_assets > self.limits.max_industry_weight:
                     return "MAX_INDUSTRY_WEIGHT", "projected industry weight exceeds risk limit"
         if request.direction is Direction.BUY and account.available_cash < order_value:

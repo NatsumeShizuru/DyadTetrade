@@ -209,3 +209,26 @@ def test_risk_weight_limit_board_and_intraday_health_controls() -> None:
     assert "ASSET_CHANGE_ANOMALY" in codes
     assert paper.risk.switches.global_stop is True
     assert paper.risk.switches.cancel_only is True
+
+
+def test_lot_rounding_is_exact_and_turnover_does_not_create_dust() -> None:
+    intents = generate_order_intents(
+        pd.Series({"A": 0.29, "B": 0.2}),
+        pd.Series(dtype=float),
+        pd.Series({"A": 2.9, "B": 1.0}),
+        total_assets=10_000,
+        constraints=PortfolioConstraints(turnover_limit=0.35),
+    )
+    assert [(intent.symbol, intent.quantity) for intent in intents] == [("A", 1000)]
+    assert intents[0].estimated_value == 2900
+
+
+@pytest.mark.parametrize("assets", [0, -1000, float("inf"), float("nan")])
+def test_rebalancing_requires_positive_assets(assets: float) -> None:
+    with pytest.raises(ValueError, match="total_assets"):
+        generate_order_intents(
+            pd.Series({"A": 0.1}),
+            pd.Series(dtype=float),
+            pd.Series({"A": 1.0}),
+            total_assets=assets,
+        )

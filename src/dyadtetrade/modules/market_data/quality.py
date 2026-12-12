@@ -215,7 +215,7 @@ def inspect_tick_quality(
     valid_times = times.dropna().sort_values()
     if not valid_times.empty:
         day_text = valid_times.dt.strftime("%Y%m%d")
-        weekday_bad = valid_times.dt.weekday >= 5
+        weekday_bad = valid_times.dt.day_of_week >= 5
         calendar_bad = (
             ~day_text.isin(set(expected_days))
             if expected_days is not None

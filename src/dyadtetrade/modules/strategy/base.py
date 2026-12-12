@@ -89,6 +89,8 @@ class StrategyContext:
             client_order_id=request.client_order_id,
             idempotency_key=request.idempotency_key,
             parent_order_id=request.parent_order_id,
+            strategy_release_id=request.strategy_release_id,
+            signal_id=request.signal_id,
             created_at=self.now,
         )
         return self._runtime.submit_order(normalized)

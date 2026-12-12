@@ -39,7 +39,6 @@ from dyadtetrade.core.observability import HTTP_LATENCY, HTTP_REQUESTS
 from dyadtetrade.db.duckdb_store import refresh_market_views
 from dyadtetrade.db.repositories import recover_interrupted_downloads
 from dyadtetrade.db.session import SessionFactory, initialize_database
-from dyadtetrade.domain import Bar, Tick
 from dyadtetrade.modules.optimization import BacktestOptimizationService
 from dyadtetrade.modules.paper_trading.repository import recover_paper_runners, recover_paper_state
 from dyadtetrade.modules.realtime import xtdata_subscription_service
@@ -59,10 +58,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         paper_runners.update(await recover_paper_runners(session, paper_service))
     refresh_market_views()
 
-    async def dispatch_realtime(ticks: list[Tick], bars: list[Bar]) -> None:
-        await handle_realtime_batch(ticks, bars)
-
-    realtime_service.add_handler(dispatch_realtime)
+    realtime_service.add_handler(handle_realtime_batch)
     await realtime_service.start()
     try:
         yield

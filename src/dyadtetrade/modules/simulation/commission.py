@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal
 
-from dyadtetrade.domain import Direction
+from dyadtetrade.domain import Direction, Order
 
 CENT = Decimal("0.01")
 
@@ -33,7 +33,22 @@ class AShareCommission:
     def calculate(self, direction: Direction, price: Decimal, quantity: int) -> FeeBreakdown:
         if price <= 0 or quantity <= 0:
             raise ValueError("fee input price and quantity must be positive")
-        notional = price * quantity
+        return self._on_notional(direction, price * quantity)
+
+    def for_fill(self, order: Order, price: Decimal, quantity: int) -> FeeBreakdown:
+        """Charge the change in cumulative order fees, including one minimum commission."""
+        if not order.filled_quantity:
+            return self.calculate(order.request.direction, price, quantity)
+        gross = order.average_fill_price * order.filled_quantity
+        before = self._on_notional(order.request.direction, gross)
+        after = self._on_notional(order.request.direction, gross + price * quantity)
+        return FeeBreakdown(
+            after.commission - before.commission,
+            after.stamp_duty - before.stamp_duty,
+            after.transfer_fee - before.transfer_fee,
+        )
+
+    def _on_notional(self, direction: Direction, notional: Decimal) -> FeeBreakdown:
         commission = money(max(notional * self.commission_rate, self.minimum_commission))
         stamp_duty = (
             money(notional * self.stamp_duty_rate) if direction is Direction.SELL else Decimal("0")

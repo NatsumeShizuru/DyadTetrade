@@ -40,25 +40,21 @@ def adjust_prices(
             result[column] = pd.to_numeric(result[column], errors="coerce") * multipliers
         return result
     action_rows = _action_rows(normalized_actions)
-    for index, raw_date in result["trade_date"].items():
-        trade_date = int(raw_date)
-        relevant = (
-            [action for action in action_rows if action.action_date > trade_date]
-            if mode == "front"
-            else [action for action in action_rows if action.action_date <= trade_date]
+    trade_dates = result["trade_date"].to_numpy(dtype=int)
+    for column in _present_price_columns(result):
+        prices = pd.to_numeric(result[column], errors="raise").to_numpy(
+            dtype=float, na_value=np.nan, copy=True
         )
-        for column in _present_price_columns(result):
-            value = result.at[index, column]
-            if pd.isna(value):
-                continue
-            adjusted = float(str(value))
+        events = action_rows if mode == "front" else reversed(action_rows)
+        for action in events:
+            a, b = _event_coefficients(action)
             if mode == "front":
-                for action in relevant:
-                    adjusted = _front_event(adjusted, action)
+                mask = trade_dates < action.action_date
+                prices[mask] = a * prices[mask] + b
             else:
-                for action in reversed(relevant):
-                    adjusted = _back_event(adjusted, action)
-            result.at[index, column] = adjusted
+                mask = trade_dates >= action.action_date
+                prices[mask] = (prices[mask] - b) / a
+        result[column] = prices
     return result
 
 
@@ -125,13 +121,3 @@ def _event_coefficients(action: _Action) -> tuple[float, float]:
     a = 1.0 / denominator
     b = (action.allot_num * action.allot_price - action.interest) / denominator
     return a, b
-
-
-def _front_event(value: float, action: _Action) -> float:
-    a, b = _event_coefficients(action)
-    return a * value + b
-
-
-def _back_event(value: float, action: _Action) -> float:
-    a, b = _event_coefficients(action)
-    return (value - b) / a

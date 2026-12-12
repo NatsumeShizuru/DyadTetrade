@@ -16,10 +16,11 @@ from dyadtetrade.domain import (
     Order,
     OrderRequest,
     OrderStatus,
+    OrderType,
     Position,
     Trade,
 )
-from dyadtetrade.modules.simulation.commission import AShareCommission
+from dyadtetrade.modules.simulation.commission import AShareCommission, FeeBreakdown
 from dyadtetrade.modules.simulation.constraints import default_instrument, validate_order_request
 from dyadtetrade.modules.simulation.matcher import BarMatcher
 
@@ -108,13 +109,18 @@ class SimulatedBroker:
         instrument = self.instruments.get(request.symbol, default_instrument(request.symbol))
         position = self.account.positions.get(request.symbol)
         available_quantity = position.available_quantity if position else 0
-        estimated = self.commission.calculate(request.direction, bar.close, request.quantity)
+        reference = request.limit_price if request.order_type is OrderType.LIMIT else bar.close
+        if reference is None or not reference.is_finite() or reference <= 0:
+            order.reject_reason = "invalid order reference price"
+            order.transition(OrderStatus.RISK_REJECTED, self.now)
+            return order
+        estimated = self.commission.calculate(request.direction, reference, request.quantity)
         check = validate_order_request(
             request,
             instrument,
             available_cash=self.account.available_cash,
             available_quantity=available_quantity,
-            reference_price=bar.close,
+            reference_price=reference,
             estimated_fee=estimated.total,
             trade_date=self.now.date(),
         )
@@ -124,7 +130,7 @@ class SimulatedBroker:
             return order
         order.transition(OrderStatus.SUBMITTING, self.now)
         if request.direction is Direction.BUY:
-            reserve = bar.close * request.quantity + estimated.total
+            reserve = reference * request.quantity + estimated.total
             order.frozen_cash = reserve
             self.account.frozen_cash += reserve
             self.account.available_cash -= reserve
@@ -143,9 +149,10 @@ class SimulatedBroker:
         order = self._orders_by_id.get(request.order_id)
         if order is None:
             return None
-        if order.status not in {OrderStatus.SUBMITTED, OrderStatus.PARTIALLY_FILLED}:
+        if order.status in {OrderStatus.SUBMITTED, OrderStatus.PARTIALLY_FILLED}:
+            order.transition(OrderStatus.CANCELLING, self.now)
+        elif order.status is not OrderStatus.CANCELLING:
             return order
-        order.transition(OrderStatus.CANCELLING, self.now)
         self._release_order_reserve(order)
         order.transition(OrderStatus.CANCELLED, self.now)
         self.account.assert_identity()
@@ -163,6 +170,7 @@ class SimulatedBroker:
         self._bar_sequence += 1
         by_symbol = {bar.symbol: bar for bar in bars}
         new_trades: list[Trade] = []
+        consumed: dict[str, int] = {}
         for order in self.orders:
             if order.status not in {OrderStatus.SUBMITTED, OrderStatus.PARTIALLY_FILLED}:
                 continue
@@ -179,11 +187,18 @@ class SimulatedBroker:
             instrument = self.instruments.get(
                 order.request.symbol, default_instrument(order.request.symbol)
             )
-            match = self.matcher.match(order, bar, instrument)
+            used = consumed.get(bar.symbol, 0)
+            match = self.matcher.match(order, bar, instrument, used_volume=used)
             if match.quantity <= 0 or match.price is None:
                 continue
-            trade = self._apply_fill(order, match.quantity, match.price)
-            new_trades.append(trade)
+            # Cash reserved by other orders cannot fund a gap at the next open.
+            fees = self.commission.for_fill(order, match.price, match.quantity)
+            if order.request.direction is Direction.BUY:
+                cost = match.price * match.quantity + fees.total
+                if cost > self.account.available_cash + order.frozen_cash:
+                    continue
+            consumed[bar.symbol] = used + match.quantity
+            new_trades.append(self._apply_fill(order, match.quantity, match.price, fees))
         return new_trades
 
     def mark(self, bars: list[Bar]) -> None:
@@ -219,8 +234,7 @@ class SimulatedBroker:
     def records(self) -> list[dict[str, float]]:
         return list(self._records)
 
-    def _apply_fill(self, order: Order, quantity: int, price: Decimal) -> Trade:
-        fees = self.commission.calculate(order.request.direction, price, quantity)
+    def _apply_fill(self, order: Order, quantity: int, price: Decimal, fees: FeeBreakdown) -> Trade:
         if order.request.direction is Direction.BUY:
             self.account.cash -= price * quantity + fees.total
             position = self.account.positions.setdefault(
@@ -243,7 +257,7 @@ class SimulatedBroker:
             if position.quantity == 0:
                 position.average_cost = Decimal("0")
         order.apply_fill(quantity, price, self.now)
-        self._resize_order_reserve(order)
+        self._resize_order_reserve(order, price)
         self.account.available_cash = self.account.cash - self.account.frozen_cash
         trade = Trade(
             trade_id=uuid4().hex,
@@ -261,17 +275,15 @@ class SimulatedBroker:
         self.account.assert_identity()
         return trade
 
-    def _resize_order_reserve(self, order: Order) -> None:
+    def _resize_order_reserve(self, order: Order, price: Decimal) -> None:
         if order.request.direction is Direction.BUY:
             self.account.frozen_cash -= order.frozen_cash
             order.frozen_cash = Decimal("0")
             if order.remaining_quantity > 0:
-                bar = self._current[order.request.symbol]
-                estimated = self.commission.calculate(
-                    order.request.direction, bar.close, order.remaining_quantity
-                )
-                reserve = bar.close * order.remaining_quantity + estimated.total
-                reserve = min(reserve, self.account.cash)
+                reference = order.request.limit_price or price
+                estimated = self.commission.for_fill(order, reference, order.remaining_quantity)
+                reserve = reference * order.remaining_quantity + estimated.total
+                reserve = min(reserve, self.account.cash - self.account.frozen_cash)
                 order.frozen_cash = reserve
                 self.account.frozen_cash += reserve
         elif order.status is OrderStatus.FILLED:

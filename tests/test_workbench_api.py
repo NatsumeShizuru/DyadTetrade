@@ -99,3 +99,20 @@ def test_paper_api_never_marks_order_as_live() -> None:
         assert filled.status_code == 200
         assert len(filled.json()["trades"]) == 1
         assert filled.json()["mode"] == "paper"
+        replay = client.post("/api/v1/paper/market/bars", json=[next_bar])
+        assert replay.status_code == 409
+        duplicate = client.post("/api/v1/paper/market/bars", json=[bar, bar])
+        assert duplicate.status_code == 422
+        conflict = client.post(
+            "/api/v1/paper/orders",
+            json={
+                "symbol": "510300.SH",
+                "direction": "buy",
+                "quantity": 200,
+                "strategy_id": "api-test",
+                "idempotency_key": "api-paper-order",
+            },
+        )
+        assert conflict.status_code == 409
+        ledger = client.get("/api/v1/paper/snapshot").json()
+        assert len(ledger["trades"]) == len(ledger["orders"]) == 1

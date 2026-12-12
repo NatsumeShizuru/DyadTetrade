@@ -7,12 +7,15 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 import pytest
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from dyadtetrade.api.routes import paper_trading
 from dyadtetrade.core.config import ExecutionMode, Settings
+from dyadtetrade.db.session import Base
 from dyadtetrade.domain import Bar, Interval, Tick
 from dyadtetrade.modules.monitoring import account_monitor_snapshot
 from dyadtetrade.modules.paper_trading import PaperStrategyRunner, PaperTradingService
+from dyadtetrade.modules.paper_trading.repository import recover_paper_state
 from dyadtetrade.modules.realtime import RealtimeComputationService, TickDailyBarAggregator
 from dyadtetrade.modules.realtime.service import is_main_board_stock
 
@@ -372,23 +375,34 @@ async def test_recovered_strategy_heartbeat_is_refreshed_before_risk_monitoring(
     monkeypatch.setattr(paper_trading, "paper_service", service)
     monkeypatch.setattr(paper_trading, "paper_runners", {strategy_id: runner})
     monkeypatch.setattr(paper_trading, "_last_realtime_persist", datetime.now(UTC))
-    bar = Bar(
-        "600001.SH",
-        current,
-        Interval.DAY_1,
-        Decimal("10"),
-        Decimal("10.2"),
-        Decimal("9.9"),
-        Decimal("10.1"),
-        100_000,
-    )
-    tick = Tick("600001.SH", current, Decimal("10.1"), volume=100_000)
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    monkeypatch.setattr(paper_trading, "SessionFactory", factory)
+    aggregator = TickDailyBarAggregator()
+    try:
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        for step, price in enumerate((10.1, 10.2)):
+            at = current + timedelta(seconds=step)
+            update = aggregator.update(
+                "600001.SH", tick_payload(at, price, volume=100_000 + step * 1000), at
+            )
+            assert update is not None
+            tick, bar = update
+            assert tick.timestamp > bar.timestamp
+            await paper_trading.handle_realtime_batch([tick], [bar])
 
-    await paper_trading.handle_realtime_batch([tick], [bar])
-
-    assert strategy_id not in (service.risk.switches.stopped_strategies or set())
-    assert service.risk.switches.no_new_positions is False
-    assert runner.status()["order_count"] == 1
+        assert strategy_id not in (service.risk.switches.stopped_strategies or set())
+        assert service.risk.switches.no_new_positions is False
+        assert runner.status()["order_count"] == 1
+        assert runner.status()["trade_count"] == 1
+        restored = PaperTradingService()
+        async with factory() as session:
+            assert await recover_paper_state(session, restored)
+        assert len(restored.oms.trades) == 1
+        assert next(iter(restored.oms.trades.values())).price == Decimal("10.2")
+    finally:
+        await engine.dispose()
 
 
 def test_account_monitor_calculates_capital_orders_and_exposure() -> None:

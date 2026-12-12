@@ -1,32 +1,57 @@
 # DyadTetrade
 
-DyadTetrade 是一个 Paper-first 的 A 股交易执行与监控平台，聚焦实时行情、策略运行、OMS、风险状态机、账户账本、券商对账和运维监控。公开版只能以 `disabled` 或 `paper` 模式启动；真实交易默认关闭，CI 断言真实报单数为零。
+DyadTetrade 是一个本机运行的 A 股交易与监控项目。可以先用合成行情检查 Paper 账本，再启动网页查看委托、成交、持仓和风控状态。默认执行模式为 `disabled`。下面的示例只使用模拟账户，无需安装券商 SDK 或登录 MiniQMT。
 
-可信度来自 fail-closed 交易链路：订单先经过策略发布、执行股票池、幂等键、风险检查和 OMS，再到 Broker 抽象；回调乱序按单调状态合并；重启后恢复活动订单并对账；Kill Switch、额度、白名单、每日发布和确认短语都不能被公开演示绕过。仓库不包含账户、成交记录、QMT 缓存、券商 SDK 二进制或私有数据库。
+## 离线运行一笔模拟委托
 
-## 5 分钟 Paper 演示
+在 PowerShell 中使用 Python 3.12。以下命令从空目录开始。
 
 ```powershell
 git clone https://github.com/NatsumeShizuru/DyadTetrade.git
-cd DyadTetrade
+Set-Location DyadTetrade
 py -3.12 -m venv .venv
-.venv\Scripts\python -m pip install -e ".[trading,dev]"
-$env:DYADTETRADE_EXECUTION_MODE = "paper"
-$env:DYADTETRADE_ENABLE_LIVE_TRADING = "false"
-.venv\Scripts\python -m alembic upgrade head
-.venv\Scripts\python -m uvicorn dyadtetrade.api.main:app --host 127.0.0.1 --port 8000
+.\.venv\Scripts\python -m pip install -e ".[trading]"
+.\.venv\Scripts\python examples/paper_demo.py
 ```
 
-访问 `http://127.0.0.1:8000/docs`。产品 API 注册系统健康、运行监控、策略目录、发布包验收、Paper、执行、实时路由，以及本机 XtData 下载/受控共享导入；研究查询、历史回测、参数优化和任意策略文件执行不进入交易运行时。`dyadtetrade.api.public_app` 另提供只能以 disabled/paper 启动的最小公开演示面。
+[离线示例](examples/paper_demo.py) 从 100 万元模拟现金开始。每股 4 元，下一根分钟线的成交量为 1,000 股，参与率上限为 10%。300 股委托先成交 100 股，未成交的 200 股冻结 800 元。重复提交同一请求只保留一笔委托。
 
-前端：
+| 操作 | 可核对的结果 |
+| --- | --- |
+| 部分成交 | 成交额 400 元，佣金 5 元，剩余委托冻结 800 元 |
+| 撤销余单 | 冻结归零，现金 999,595 元，持仓市值 400 元，总资产 999,995 元 |
+| 下一交易日 | 前一天买入的 100 股转为可卖 |
+
+示例在内存里运行，退出后即结束，不改动网页使用的 SQLite 账本。价格、参与率、费用和 T+1 都是本例的模拟假设。
+
+## 启动本地工作台
+
+在仓库根目录运行 API。已有账本请先停服务并备份数据库，再执行迁移。Paper 账本与监控共享进程内状态，使用单个 API 进程。
 
 ```powershell
-cd frontend
+$env:DYADTETRADE_EXECUTION_MODE = "paper"
+$env:DYADTETRADE_ENABLE_LIVE_TRADING = "false"
+$env:DYADTETRADE_ENABLE_QMT_LIVE_TRADING = "false"
+.\.venv\Scripts\python -m alembic upgrade head
+.\.venv\Scripts\python -m uvicorn dyadtetrade.api.main:app --host 127.0.0.1 --port 8000
+```
+
+API 文档位于 `http://127.0.0.1:8000/docs`。在另一个 PowerShell 窗口进入仓库根目录，使用 Node.js 22 的最新补丁版或 Node.js 24 运行前端。
+
+```powershell
+Set-Location frontend
 npm ci
-npm run test
 npm run dev
 ```
+
+打开 `http://127.0.0.1:5173`。交易页可以查看 Paper 账户和活动委托，撤单需要再次确认。`dyadtetrade.api.main:app` 包含完整工作台接口。另一个入口 `dyadtetrade.api.public_app:app` 只接受 `disabled` 或 `paper`，提供精简演示接口。
+
+## 模拟撮合与恢复
+
+- `POST /api/v1/paper/market/bars` 每批接收同一时点的分钟线，标的不能重复，时间必须递增并保持时区口径一致。先送入行情，再用 `POST /api/v1/paper/orders` 提交委托。相同幂等键与相同请求返回原委托，同一键换参数会返回冲突。
+- 分钟线订单最早在下一根可成交的 Bar 撮合。同一标的的委托按顺序共用本根 Bar 的成交量额度。逐笔行情按最新报价和相邻快照的成交量增量撮合，首次接收、重启或换日时先建立基线。日线快照仍可供策略计算。
+- Paper 默认按成交额的 0.01% 计算佣金，每笔委托最低 5 元，卖出印花税参数为 0.05%。部分成交只补收累计费用差额。限价、停牌、涨跌停、资金冻结与持仓可用量都参与检查。
+- `GET /api/v1/paper/snapshot` 返回模拟账户状态。重启后核对活动订单、已成交数量、剩余冻结、当日买入数量与风控开关。迁移 `20261212_23` 增加运行状态字段。旧版若只保存总冻结金额且有多笔未完成买单，无法唯一还原每笔冻结，恢复会中止。请在旧版逐笔核对并处理余单，保留备份后再升级。
 
 ## XtData 本地配置
 
@@ -50,42 +75,32 @@ flowchart LR
 
 [DyadResearch](https://github.com/NatsumeShizuru/DyadResearch) 负责历史只读查询、PIT 财务、因子、回测、复现和研究报告。DyadTetrade 负责 XtData 下载/共享导入控制面，以及实时与交易状态。两个项目不互相导入 Python 代码；研究端通过 loopback HTTP 请求同一个数据控制面，研究成果仍只通过 `contracts/strategy-release-bundle.schema.json` 描述的版本化发布包进入执行端。
 
-## 主要能力
+## 策略发布包
 
-- Paper Broker：下一 Bar 撮合、部分成交、成交量参与率、A 股费用、T+1 与涨跌停约束。
-- OMS：幂等委托、状态单调合并、撤单、成交归属与重启恢复。
-- 风控：五态运行状态、订单/仓位/日内额度、Kill Switch、只撤单和禁止开仓模式；HALTED/RECOVERY 状态下可在前端调低启动配置给出的风险上限并持久化审计。
-- 执行发布：每日执行股票池、策略版本、参数哈希、风险预算、人工激活和撤销审计。
-- QMT 隔离：适配器源码可见但 SDK 与账号不随仓库分发；qmt_sim/qmt_live 由独立进程和配置门禁控制。
-- 行情与数据：有界实时轮询、分钟聚合、策略心跳和连续性检查；XtData 下载覆盖历史、财务、板块、历史合约、节假日、可转债、ETF 与指数权重，原始 1d/1m 可受控导入共享 SQLite。
+将 DyadResearch 导出的完整目录放在 `data/strategy_bundles/inbox/<bundle-name>`。可通过 `POST /api/v1/strategy-bundles/validate` 指定 `execution_target` 为 `paper` 校验，在 `data/strategy_bundles/receipts/` 查看收据。校验本身不启动策略或提交委托。
 
-Paper 模拟费用默认佣金万一且最低 5 元，卖出印花税万五。通用撮合、费用和交易约束位于 `modules/simulation`；旧 `modules/backtest` 导入仅在私有迁移仓保留弃用门面，不进入干净公开导出。
+导入器核对[发布规范](contracts/strategy-release-bundle.schema.json)、文件清单、SHA-256、策略白名单、参数、运行时 API、数据能力和风险预算。参数 Schema 必须能在本地解析。草稿不能进入执行，`paper_approved` 只允许 Paper，标为合成数据的回测不能取得实盘批准。带 `strategy.py` 的包进入 QMT 环境还需要签名验证。校验和只能检验文件一致性，来源与审批仍需独立核实。
 
-## StrategyReleaseBundle
+## 工程检查
 
-导入器校验完整文件集、JSON Schema、SHA-256、策略白名单、运行时 API、数据能力、参数与风险预算。带可执行 `strategy.py` 的包进入 qmt_sim/qmt_live 前还必须通过配置的签名验证；`paper_approved` 最多只进入 Paper，不能升级为实盘授权。任意路径、符号链接、嵌套文件和多余文件都会被拒绝。
-
-## 工程门禁
+测试会使用临时数据库。开发依赖包含仓库中保留的历史研究与回测模块所需的库。日常 Paper 运行只需要 `.[trading]`。
 
 ```powershell
-$env:DYADTETRADE_ENABLE_LIVE_TRADING = "false"
-.venv\Scripts\python -m ruff check src tests
-.venv\Scripts\python -m ruff format --check src tests
-.venv\Scripts\python -m mypy -p dyadtetrade
-.venv\Scripts\python -m pytest
-cd frontend
-npm run test
+.\.venv\Scripts\python -m pip install -e ".[trading,dev]"
+.\.venv\Scripts\python -m ruff check .
+.\.venv\Scripts\python -m ruff format --check .
+.\.venv\Scripts\python -m mypy src/dyadtetrade
+.\.venv\Scripts\python -m pytest --cov=dyadtetrade --cov-fail-under=75
+Push-Location frontend
+npm test
 npm run lint
 npm run build
+npm audit --audit-level=high
+Pop-Location
 ```
-
-从 DyadResearch 复制发布包到 `data/strategy_bundles/inbox/<bundle-name>` 后，可在“策略 → 执行发布”先校验留痕，再将 qmt_sim/qmt_live 包绑定当日已激活执行股票池，登记为待人工激活草稿。
 
 交易状态、账本、精度和受控发布见 [TRADING_STATE_MACHINE.md](docs/TRADING_STATE_MACHINE.md)、[ORDER_LEDGER.md](docs/ORDER_LEDGER.md)、[PRECISION_AND_ACCOUNTING.md](docs/PRECISION_AND_ACCOUNTING.md) 与 [FULL_MARKET_AUTOMATED_EXECUTION.md](docs/FULL_MARKET_AUTOMATED_EXECUTION.md)。许可证和安全政策见 [DEPENDENCY_LICENSES.md](DEPENDENCY_LICENSES.md)、[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 和 [SECURITY.md](SECURITY.md)。
 
-## 当前限制
+## 使用范围
 
-- 公开版不连接真实资金账户，不提供实盘证据，也不保证任何收益。
-- MiniQMT/XtQuant 需要用户自行合法安装并登录；无 QMT 环境使用 Paper、Mock 或合成事件。
-- 私有仓仍保留若干研究/历史模块作为迁移期对照，公开导出会阻断并剔除它们；长期删除计划属于 P1。
-- 本项目不是券商交易终端替代品。任何 qmt_live 使用都需要独立人工审批、当日发布、白名单、对账与回滚预案。
+公开仓库保留了 QMT 适配器和受控发布逻辑。SDK、账户、私有行情和真实成交记录需要独立管理。离线演示与自动化测试只检验本地软件行为，不代表券商环境已通过验收。

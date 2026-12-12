@@ -1,1 +1,1 @@
--e .[research,scientific,econometrics,quant,technical,optimization,reporting]
+-e .[trading,research]

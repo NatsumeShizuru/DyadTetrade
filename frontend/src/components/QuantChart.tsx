@@ -3,7 +3,7 @@ import { DataZoomComponent, GridComponent, LegendComponent, MarkPointComponent, 
 import * as echarts from 'echarts/core'
 import type { EChartsCoreOption } from 'echarts/core'
 import { CanvasRenderer } from 'echarts/renderers'
-import ReactEChartsCore from 'echarts-for-react/esm/core'
+import ReactEChartsCore from 'echarts-for-react/lib/core'
 
 echarts.use([
   BarChart,

@@ -27,12 +27,9 @@ def test_postgres_async_url_preserves_credentials_and_database() -> None:
 
 def test_alembic_rebuilds_empty_database_to_head(tmp_path: Path) -> None:
     database = tmp_path / "empty.db"
-    database_url_path = database.as_posix()
-    if not database_url_path.startswith("/"):
-        database_url_path = f"/{database_url_path}"
     environment = {
         **os.environ,
-        "DYADTETRADE_SQLITE_URL": f"sqlite+aiosqlite://{database_url_path}",
+        "DYADTETRADE_SQLITE_URL": f"sqlite+aiosqlite:///{database.as_posix()}",
     }
 
     subprocess.run(
@@ -72,7 +69,12 @@ def test_alembic_rebuilds_empty_database_to_head(tmp_path: Path) -> None:
             for row in connection.execute("PRAGMA table_info(download_task_items)").fetchall()
         }
 
-    assert revision == ("20260713_22",)
+        paper_columns = {
+            str(row[1]) for row in connection.execute("PRAGMA table_info(paper_accounts)")
+        }
+
+    assert revision == ("20261212_23",)
+    assert "runtime_json" in paper_columns
     assert {"instruments", "download_tasks", "orders", "broker_settlements"} <= tables
     assert {
         "broker_reported_fee",
@@ -90,3 +92,35 @@ def test_alembic_rebuilds_empty_database_to_head(tmp_path: Path) -> None:
         "next_retry_at",
         "quarantined_at",
     } <= download_item_columns
+
+
+def test_previous_paper_balance_survives_upgrade(tmp_path: Path) -> None:
+    database = tmp_path / "existing.db"
+    environment = {
+        **os.environ,
+        "DYADTETRADE_SQLITE_URL": f"sqlite+aiosqlite:///{database.as_posix()}",
+    }
+
+    def migrate(revision: str) -> None:
+        subprocess.run(
+            [sys.executable, "-m", "alembic", "upgrade", revision],
+            cwd=ROOT,
+            env=environment,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+
+    migrate("20260713_22")
+    with sqlite3.connect(database) as connection:
+        connection.execute("""
+            INSERT INTO paper_accounts
+            (account_id,cash,available_cash,frozen_cash,status,updated_at)
+            VALUES ('paper',1000,900,100,'active','2026-01-05 09:30:00')
+        """)
+    migrate("head")
+    with sqlite3.connect(database) as connection:
+        row = connection.execute(
+            "SELECT cash,available_cash,frozen_cash,runtime_json FROM paper_accounts"
+        ).fetchone()
+    assert row == (1000, 900, 100, None)
