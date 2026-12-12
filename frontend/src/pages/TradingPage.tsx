@@ -32,9 +32,7 @@ type DetailPanel = 'positions' | 'orders' | 'trades' | 'delivery' | 'strategies'
 
 const display = (row: GenericRow, key: string): string => String(row[key] ?? '—')
 const numberValue = (row: GenericRow, key: string): number => Number(row[key] ?? 0)
-const isoDay = (date: Date): string => date.toISOString().slice(0, 10)
-const DEFAULT_DELIVERY_END = isoDay(new Date())
-const DEFAULT_DELIVERY_START = isoDay(new Date(new Date().getTime() - 30 * 86400000))
+const exchangeDay = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' })
 
 export function TradingPage() {
   const loader = useCallback(async (): Promise<CockpitData> => {
@@ -47,17 +45,7 @@ export function TradingPage() {
   const [activePanel, setActivePanel] = useState<DetailPanel>('positions')
   const [message, setMessage] = useState('')
   const [controlBusy, setControlBusy] = useState(false)
-  const [delivery, setDelivery] = useState<DeliveryStatementSnapshot | null>(null)
-  const [deliveryStart, setDeliveryStart] = useState(DEFAULT_DELIVERY_START)
-  const [deliveryEnd, setDeliveryEnd] = useState(DEFAULT_DELIVERY_END)
   const [strategyDetail, setStrategyDetail] = useState<StrategyRuntimeDetail | null>(null)
-
-  useEffect(() => {
-    if (activePanel !== 'delivery') return
-    void fetchDeliveryStatements(deliveryStart, deliveryEnd)
-      .then(setDelivery)
-      .catch((reason: unknown) => setMessage(reason instanceof Error ? reason.message : '交割单查询失败'))
-  }, [activePanel, deliveryEnd, deliveryStart])
 
   if (loading && !data) return <p className="empty terminal-loading">正在读取账户、持仓与策略状态…</p>
   if (!data) return <div className="alert">交易驾驶舱不可用：{error}</div>
@@ -142,18 +130,6 @@ export function TradingPage() {
     { key: 'quantity', title: '数量', render: (row) => display(row, 'quantity') },
     { key: 'price', title: '成交价', render: (row) => formatPrice(row.price) },
   ]
-  const deliveryColumns: Array<Column<DeliveryStatementSnapshot['records'][number]>> = [
-    { key: 'time', title: '成交时间', render: (row) => localTime(row.timestamp) },
-    { key: 'symbol', title: '证券', render: (row) => row.symbol },
-    { key: 'business', title: '业务', render: (row) => row.business_type },
-    { key: 'quantity', title: '数量', render: (row) => row.quantity },
-    { key: 'price', title: '成交价', render: (row) => formatPrice(row.price) },
-    { key: 'notional', title: '成交金额', render: (row) => formatMoney(row.notional) },
-    { key: 'fees', title: '费用', render: (row) => formatMoney(row.fees) },
-    { key: 'settlement', title: '清算金额', render: (row) => <span className={Number(row.settlement_amount) >= 0 ? 'positive' : 'negative'}>{formatMoney(row.settlement_amount)}</span> },
-    { key: 'mode', title: '来源', render: (row) => row.execution_mode },
-  ]
-
   return <section className="trading-overview" aria-label="DyadTetrade 交易终端">
     <header className="cockpit-header">
       <div className="cockpit-heading">
@@ -232,7 +208,7 @@ export function TradingPage() {
           {activePanel === 'positions' && <DataTable rows={positionRows} columns={positionColumns} empty="当前账户无持仓" />}
           {activePanel === 'orders' && <DataTable rows={orderRows.slice().reverse()} columns={orderColumns} empty="当前无委托" />}
           {activePanel === 'trades' && <DataTable rows={tradeRows.slice().reverse()} columns={tradeColumns} empty="当前无成交" />}
-          {activePanel === 'delivery' && <div className="delivery-panel"><div className="delivery-toolbar"><label>开始日期<input type="date" value={deliveryStart} onChange={(event) => setDeliveryStart(event.target.value)} /></label><label>结束日期<input type="date" value={deliveryEnd} onChange={(event) => setDeliveryEnd(event.target.value)} /></label><button onClick={() => void fetchDeliveryStatements(deliveryStart, deliveryEnd).then(setDelivery)}><Search size={17} />查询</button><a className="button-link" href={deliveryStatementExportUrl(deliveryStart, deliveryEnd)}><Download size={17} />导出 CSV</a><span>交割 {delivery?.summary.trade_count ?? 0} · 费用 {formatMoney(delivery?.summary.total_fees ?? 0)} · 净清算 {formatMoney(delivery?.summary.net_settlement ?? 0)}</span></div><DataTable rows={delivery?.records ?? []} columns={deliveryColumns} empty="券商未返回交割事实；Paper、回测和普通成交不会显示在这里" /></div>}
+          {!isPaper && activePanel === 'delivery' && <DeliveryPanel />}
           {activePanel === 'strategies' && <div className="strategy-runtime-layout overview-runtime-layout"><aside>{strategies.strategies.map((row) => <button key={row.strategy_id} className={strategyDetail?.strategy_id === row.strategy_id ? 'active' : ''} onClick={() => void openStrategy(row)}><span><Activity size={17} />{row.name}</span><StatusBadge label={row.health} ok={row.health === 'healthy'} /><small>{row.mode} · 心跳 {localTime(row.last_heartbeat)}</small></button>)}{!strategies.strategies.length && <p className="empty">暂无策略运行实例</p>}</aside><section>{strategyDetail ? <><header><div><h3>{strategyDetail.name}</h3><span>{strategyDetail.strategy_id} · v{strategyDetail.version}</span></div><StatusBadge label={strategyDetail.health} ok={strategyDetail.health === 'healthy'} /></header><div className="strategy-detail-metrics"><span>模式<b>{strategyDetail.mode}</b></span><span>状态<b>{strategyDetail.status}</b></span><span>心跳年龄<b>{formatQuantity(strategyDetail.heartbeat_age_seconds, 1)} 秒</b></span><span>实盘直连<b>禁止</b></span></div><div className="strategy-detail-grid"><div><h4>参数</h4><pre>{JSON.stringify(strategyDetail.parameters, null, 2)}</pre></div><div><h4>状态</h4><pre>{JSON.stringify(strategyDetail.state, null, 2)}</pre></div><div><h4>最近审计事件</h4><pre>{strategyDetail.audit_events.slice(-20).map((event) => JSON.stringify(event)).join('\n') || '暂无审计事件'}</pre></div><div><h4>执行统计</h4><p>委托 {strategyDetail.orders.length} · 成交 {strategyDetail.trades.length} · 风控事件 {strategyDetail.risk_events.length}</p></div></div></> : <p className="empty">选择策略查看心跳、参数、状态、审计、委托、成交和风控事件。</p>}</section></div>}
           {activePanel === 'risk' && <RiskPolicyPanel snapshot={data.riskPolicy} onSave={(value) => void saveRiskPolicy(value)} busy={controlBusy} state={risk.state} />}
         </div>
@@ -251,6 +227,59 @@ const RISK_POLICY_FIELDS: Array<{ key: keyof ExecutionRiskPolicyValues; label: s
   { key: 'max_daily_orders', label: '每日委托数', step: '1' },
   { key: 'max_strategy_daily_notional', label: '单策略日限额', step: '100' },
 ]
+
+function DeliveryPanel() {
+  const [range, setRange] = useState(() => {
+    const now = Date.now()
+    return { start: exchangeDay.format(now - 30 * 86400000), end: exchangeDay.format(now) }
+  })
+  const [delivery, setDelivery] = useState<DeliveryStatementSnapshot | null>(null)
+  const [error, setError] = useState('')
+  const valid = Boolean(range.start && range.end && range.start <= range.end)
+
+  function query(next: typeof range) {
+    setDelivery(null)
+    setError('')
+    setRange(next)
+  }
+
+  useEffect(() => {
+    if (!valid) return
+    let active = true
+    void fetchDeliveryStatements(range.start, range.end).then(
+      (snapshot) => { if (active) setDelivery(snapshot) },
+      (reason: unknown) => { if (active) setError(reason instanceof Error ? reason.message : '交割单查询失败') },
+    )
+    return () => { active = false }
+  }, [range, valid])
+
+  const deliveryColumns: Array<Column<DeliveryStatementSnapshot['records'][number]>> = [
+    { key: 'time', title: '成交时间', render: (row) => localTime(row.timestamp) },
+    { key: 'symbol', title: '证券', render: (row) => row.symbol },
+    { key: 'business', title: '业务', render: (row) => row.business_type },
+    { key: 'quantity', title: '数量', render: (row) => row.quantity },
+    { key: 'price', title: '成交价', render: (row) => formatPrice(row.price) },
+    { key: 'notional', title: '成交金额', render: (row) => formatMoney(row.notional) },
+    { key: 'fees', title: '费用', render: (row) => formatMoney(row.fees) },
+    { key: 'settlement', title: '清算金额', render: (row) => <span className={Number(row.settlement_amount) >= 0 ? 'positive' : 'negative'}>{formatMoney(row.settlement_amount)}</span> },
+    { key: 'mode', title: '来源', render: (row) => row.execution_mode },
+  ]
+
+  return <div className="delivery-panel">
+    <div className="delivery-toolbar">
+      <label>开始日期<input type="date" value={range.start} onChange={(event) => query({ ...range, start: event.target.value })} /></label>
+      <label>结束日期<input type="date" value={range.end} onChange={(event) => query({ ...range, end: event.target.value })} /></label>
+      <button disabled={!valid} onClick={() => query({ ...range })}><Search size={17} />查询</button>
+      {valid && <a className="button-link" href={deliveryStatementExportUrl(range.start, range.end)}><Download size={17} />导出 CSV</a>}
+      {delivery && <span>交割 {delivery.summary.trade_count} · 费用 {formatMoney(delivery.summary.total_fees)} · 净清算 {formatMoney(delivery.summary.net_settlement)}</span>}
+    </div>
+    {!valid && <p role="alert">请填写起止日期，结束日期不能早于开始日期。</p>}
+    {error && <p role="alert">{error}</p>}
+    {valid && !error && !delivery && <p className="empty">正在读取交割单…</p>}
+    {delivery?.has_more && <p role="status">仅汇总最近 {delivery.records.length} 条交割记录。导出 CSV 可查看所选日期的全部记录。</p>}
+    {delivery && <DataTable rows={delivery.records} columns={deliveryColumns} empty="券商未返回交割事实，Paper、回测和普通成交不会显示在这里" />}
+  </div>
+}
 
 function RiskPolicyPanel({ snapshot, onSave, busy, state }: {
   snapshot: ExecutionRiskPolicySnapshot

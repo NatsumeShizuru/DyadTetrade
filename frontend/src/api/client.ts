@@ -530,8 +530,9 @@ export interface StrategyRuntimeDetail extends StrategyMonitorRow {
 }
 
 export interface DeliveryStatementRecord {
-  trade_id: string
-  order_id: string
+  settlement_id: string
+  trade_id: string | null
+  order_id: string | null
   client_order_id?: string | null
   trade_date: string
   timestamp: string
@@ -550,6 +551,7 @@ export interface DeliveryStatementRecord {
 }
 
 export interface DeliveryStatementSnapshot {
+  has_more: boolean
   start_date: string
   end_date: string
   records: DeliveryStatementRecord[]

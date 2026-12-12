@@ -57,5 +57,5 @@ export function localTime(value: unknown): string {
   const numeric = typeof value === 'number' || /^\d{10,16}$/.test(String(value)) ? Number(value) : null
   const epoch = numeric == null ? null : numeric < 1_000_000_000_000 ? numeric * 1000 : numeric
   const date = epoch == null ? new Date(String(value)) : new Date(epoch)
-  return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleString('zh-CN', { hour12: false })
+  return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleString('zh-CN', { hour12: false, timeZone: 'Asia/Shanghai' })
 }

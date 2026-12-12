@@ -4,12 +4,13 @@ import asyncio
 import csv
 import io
 import json
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from decimal import Decimal
 
 from fastapi import APIRouter, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.responses import StreamingResponse
-from sqlalchemy import and_, desc, func, select
+from sqlalchemy import Select, desc, func, select
 
 from dyadtetrade.api.routes.paper_trading import paper_runners, paper_service
 from dyadtetrade.api.routes.realtime import realtime_service
@@ -67,19 +68,15 @@ def _parse_day(value: str, *, end_of_day: bool = False) -> datetime:
         parsed = datetime.strptime(value, "%Y-%m-%d")
     except ValueError as exc:
         raise HTTPException(status_code=422, detail="date must use YYYY-MM-DD") from exc
-    return (
-        parsed.replace(hour=23, minute=59, second=59, microsecond=999999) if end_of_day else parsed
-    )
+    if end_of_day:
+        parsed = parsed.replace(hour=23, minute=59, second=59, microsecond=999999)
+    # Broker timestamps in SQLite are naive UTC. Query boundaries follow the exchange clock.
+    return parsed.replace(tzinfo=CHINA_TZ).astimezone(UTC).replace(tzinfo=None)
 
 
-async def _delivery_statement_data(
-    *,
-    start_date: str,
-    end_date: str,
-    symbol: str | None,
-    strategy_id: str | None,
-    limit: int,
-) -> dict[str, object]:
+def _delivery_query(
+    start_date: str, end_date: str, symbol: str | None, strategy_id: str | None
+) -> Select[BrokerSettlementRecord]:
     start = _parse_day(start_date)
     end = _parse_day(end_date, end_of_day=True)
     if end < start:
@@ -94,63 +91,42 @@ async def _delivery_statement_data(
         filters.append(BrokerSettlementRecord.symbol == symbol.upper())
     if strategy_id:
         filters.append(BrokerSettlementRecord.strategy_id == strategy_id)
-    statement = (
+    return (
         select(BrokerSettlementRecord)
-        .where(and_(*filters))
-        .order_by(desc(BrokerSettlementRecord.broker_reported_at))
-        .limit(limit)
+        .where(*filters)
+        .order_by(desc(BrokerSettlementRecord.broker_reported_at), desc(BrokerSettlementRecord.id))
     )
-    async with SessionFactory() as session:
-        rows = (await session.scalars(statement)).all()
-    records: list[dict[str, object]] = []
-    total_notional = Decimal("0")
-    total_fees = Decimal("0")
-    net_settlement = Decimal("0")
-    for settlement in rows:
-        fees = settlement.commission + settlement.tax + settlement.transfer_fee
-        total_notional += settlement.notional
-        total_fees += fees
-        net_settlement += settlement.settlement_amount
-        records.append(
-            {
-                "settlement_id": settlement.settlement_id,
-                "trade_id": settlement.broker_trade_id,
-                "order_id": settlement.broker_order_id,
-                "client_order_id": None,
-                "trade_date": settlement.broker_reported_at.date().isoformat(),
-                "timestamp": settlement.broker_reported_at.replace(tzinfo=UTC).isoformat(),
-                "symbol": settlement.symbol,
-                "direction": settlement.direction,
-                "business_type": "证券买入"
-                if settlement.direction == "buy"
-                else "证券卖出"
-                if settlement.direction == "sell"
-                else "成交",
-                "quantity": settlement.quantity,
-                "price": str(settlement.price),
-                "notional": str(settlement.notional),
-                "fees": str(fees),
-                "commission": str(settlement.commission),
-                "tax": str(settlement.tax),
-                "transfer_fee": str(settlement.transfer_fee),
-                "settlement_amount": str(settlement.settlement_amount),
-                "strategy_id": settlement.strategy_id,
-                "execution_mode": settlement.execution_mode,
-                "account": _masked_account(settlement.account_id),
-                "order_sysid": None,
-            }
-        )
+
+
+def _delivery_row(settlement: BrokerSettlementRecord) -> dict[str, object]:
+    reported_at = _utc_activity_key(settlement.broker_reported_at)
+    fees = settlement.commission + settlement.tax + settlement.transfer_fee
     return {
-        "start_date": start_date,
-        "end_date": end_date,
-        "records": records,
-        "summary": {
-            "trade_count": len(records),
-            "total_notional": str(total_notional),
-            "total_fees": str(total_fees),
-            "net_settlement": str(net_settlement),
-        },
-        "source": "broker_settlements_only",
+        "settlement_id": settlement.settlement_id,
+        "trade_id": settlement.broker_trade_id,
+        "order_id": settlement.broker_order_id,
+        "client_order_id": None,
+        "trade_date": reported_at.astimezone(CHINA_TZ).date().isoformat(),
+        "timestamp": reported_at.isoformat(),
+        "symbol": settlement.symbol,
+        "direction": settlement.direction,
+        "business_type": "证券买入"
+        if settlement.direction == "buy"
+        else "证券卖出"
+        if settlement.direction == "sell"
+        else "成交",
+        "quantity": settlement.quantity,
+        "price": str(settlement.price),
+        "notional": str(settlement.notional),
+        "fees": str(fees),
+        "commission": str(settlement.commission),
+        "tax": str(settlement.tax),
+        "transfer_fee": str(settlement.transfer_fee),
+        "settlement_amount": str(settlement.settlement_amount),
+        "strategy_id": settlement.strategy_id,
+        "execution_mode": settlement.execution_mode,
+        "account": _masked_account(settlement.account_id),
+        "order_sysid": None,
     }
 
 
@@ -625,13 +601,27 @@ async def delivery_statements(
     strategy_id: str | None = Query(default=None),
     limit: int = Query(default=500, ge=1, le=2000),
 ) -> dict[str, object]:
-    return await _delivery_statement_data(
-        start_date=start_date,
-        end_date=end_date,
-        symbol=symbol,
-        strategy_id=strategy_id,
-        limit=limit,
-    )
+    statement = _delivery_query(start_date, end_date, symbol, strategy_id)
+    async with SessionFactory() as session:
+        rows = (await session.scalars(statement.limit(limit + 1))).all()
+    preview = rows[:limit]
+    records = [_delivery_row(row) for row in preview]
+    total_notional = sum((row.notional for row in preview), Decimal("0"))
+    total_fees = sum((row.commission + row.tax + row.transfer_fee for row in preview), Decimal("0"))
+    net_settlement = sum((row.settlement_amount for row in preview), Decimal("0"))
+    return {
+        "start_date": start_date,
+        "end_date": end_date,
+        "records": records,
+        "has_more": len(rows) > limit,
+        "summary": {
+            "trade_count": len(records),
+            "total_notional": str(total_notional),
+            "total_fees": str(total_fees),
+            "net_settlement": str(net_settlement),
+        },
+        "source": "broker_settlements_only",
+    }
 
 
 @router.get("/monitoring/delivery-statements/export.csv")
@@ -641,15 +631,16 @@ async def export_delivery_statements(
     symbol: str | None = Query(default=None),
     strategy_id: str | None = Query(default=None),
 ) -> StreamingResponse:
-    payload = await _delivery_statement_data(
-        start_date=start_date,
-        end_date=end_date,
-        symbol=symbol,
-        strategy_id=strategy_id,
-        limit=10_000,
+    statement = _delivery_query(start_date, end_date, symbol, strategy_id)
+    filename = f"delivery-statements-{start_date}-{end_date}.csv"
+    return StreamingResponse(
+        _delivery_csv(statement),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
-    records = payload["records"]
-    assert isinstance(records, list)
+
+
+async def _delivery_csv(statement: Select[BrokerSettlementRecord]) -> AsyncIterator[bytes]:
     output = io.StringIO()
     fields = [
         "trade_date",
@@ -672,14 +663,14 @@ async def export_delivery_statements(
     ]
     writer = csv.DictWriter(output, fieldnames=fields, extrasaction="ignore")
     writer.writeheader()
-    writer.writerows(records)
-    content = "\ufeff" + output.getvalue()
-    filename = f"delivery-statements-{start_date}-{end_date}.csv"
-    return StreamingResponse(
-        iter([content.encode("utf-8")]),
-        media_type="text/csv; charset=utf-8",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
-    )
+    async with SessionFactory() as session:
+        rows = await session.stream_scalars(statement.execution_options(yield_per=500))
+        yield output.getvalue().encode("utf-8-sig")
+        async for batch in rows.partitions(500):
+            output.seek(0)
+            output.truncate()
+            writer.writerows(_delivery_row(row) for row in batch)
+            yield output.getvalue().encode("utf-8")
 
 
 @router.websocket("/ws/monitor")

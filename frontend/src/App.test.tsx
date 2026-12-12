@@ -1,7 +1,7 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { expect, test, vi } from 'vitest'
 import App from './App'
-import { cancelPaperOrder, cancelQmtOrder, fetchExecutionSnapshot } from './api/client'
+import { cancelPaperOrder, cancelQmtOrder, fetchDeliveryStatements, fetchExecutionSnapshot } from './api/client'
 
 const { execution, realtime, subscription, startWholeSubscription, stopSubscriptions } = vi.hoisted(() => ({
   execution: {
@@ -64,7 +64,7 @@ vi.mock('./api/client', () => ({
   importStrategyBundle: vi.fn(),
   validateStrategyBundle: vi.fn(),
   fetchReadiness: vi.fn().mockResolvedValue({ status: 'ready', database: 'ok', live_trading_enabled: false, miniqmt: 'connected', backtest_tasks: {} }),
-  fetchDeliveryStatements: vi.fn().mockResolvedValue({ start_date: '2026-06-13', end_date: '2026-07-13', records: [], summary: { trade_count: 0, total_notional: '0', total_fees: '0', net_settlement: '0' }, source: 'broker_settlements_only' }),
+  fetchDeliveryStatements: vi.fn().mockResolvedValue({ start_date: '2026-06-13', end_date: '2026-07-13', records: [], has_more: false, summary: { trade_count: 0, total_notional: '0', total_fees: '0', net_settlement: '0' }, source: 'broker_settlements_only' }),
   deliveryStatementExportUrl: vi.fn().mockReturnValue('/api/v1/monitoring/delivery-statements/export.csv'),
   fetchStrategyRuntimeDetail: vi.fn().mockImplementation(async (strategyId: string) => ({ strategy_id: strategyId, name: strategyId === 'alpha-paper' ? 'alpha_rotation' : 'beta_momentum', version: '1.0.0', mode: 'paper', status: strategyId === 'alpha-paper' ? 'running' : 'stopped', health: strategyId === 'alpha-paper' ? 'healthy' : 'stopped', heartbeat_age_seconds: 2, last_heartbeat: '2026-07-13T00:00:00Z', runtime_seconds: 120, last_activity_at: '2026-07-13T00:00:00Z', parameters: {}, state: {}, order_count: 1, pending_order_count: 1, trade_count: 0, risk_event_count: 0, record_count: 0, process_role: 'paper-strategy-runner', recovery_status: strategyId === 'alpha-paper' ? 'attached' : 'not_required', live_order_policy: 'blocked', can_send_live_orders: false, orders: [], trades: [], risk_events: [], audit_events: [] })),
   fetchXtDataSubscriptionStatus: vi.fn().mockResolvedValue(subscription),
@@ -142,6 +142,57 @@ test('trading cockpit exposes account overview, delivery statements and strategy
   expect(screen.getByText('导出 CSV')).toBeInTheDocument()
   fireEvent.click(screen.getByRole('button', { name: /策略详情/ }))
   expect((await screen.findAllByText('alpha_rotation')).length).toBeGreaterThan(0)
+})
+
+test('delivery dates follow Shanghai midnight and reject incomplete or reversed ranges', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date('2026-01-05T16:00:00Z'))
+  const query = vi.mocked(fetchDeliveryStatements)
+  query.mockClear()
+  try {
+    render(<App />)
+    fireEvent.click(await screen.findByRole('button', { name: '交割单' }))
+    expect(screen.getByLabelText('开始日期')).toHaveValue('2025-12-07')
+    expect(screen.getByLabelText('结束日期')).toHaveValue('2026-01-06')
+    expect(query).toHaveBeenCalledWith('2025-12-07', '2026-01-06')
+    query.mockClear()
+    fireEvent.change(screen.getByLabelText('开始日期'), { target: { value: '' } })
+    expect(screen.getByRole('button', { name: '查询' })).toBeDisabled()
+    fireEvent.change(screen.getByLabelText('开始日期'), { target: { value: '2026-01-07' } })
+    expect(screen.getByRole('button', { name: '查询' })).toBeDisabled()
+    expect(screen.queryByText('导出 CSV')).not.toBeInTheDocument()
+    expect(query).not.toHaveBeenCalled()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+test('an earlier delivery response cannot overwrite a newer query or its error', async () => {
+  const query = vi.mocked(fetchDeliveryStatements)
+  let rejectEarlier!: (error: Error) => void
+  query.mockImplementationOnce(() => new Promise((_, reject) => { rejectEarlier = reject }))
+  query.mockResolvedValueOnce({
+    start_date: '2020-01-01', end_date: '2026-01-06', source: 'broker_settlements_only', has_more: true,
+    summary: { trade_count: 1, total_notional: '1000', total_fees: '5', net_settlement: '-1005' },
+    records: [{
+      settlement_id: 's1', trade_id: null, order_id: null, trade_date: '2026-01-06',
+      timestamp: '2026-01-05T16:01:02+00:00', symbol: '600519.SH', direction: 'buy', business_type: '证券买入',
+      quantity: 100, price: '10', notional: '1000', fees: '5', settlement_amount: '-1005',
+      execution_mode: 'qmt_sim', account: '***5678',
+    }],
+  })
+  render(<App />)
+  fireEvent.click(await screen.findByRole('button', { name: '交割单' }))
+  fireEvent.change(screen.getByLabelText('开始日期'), { target: { value: '2020-01-01' } })
+  expect(await screen.findByText(/交割 1 · 费用/)).toBeInTheDocument()
+  expect(screen.getByText(/仅汇总最近 1 条交割记录/)).toBeInTheDocument()
+  expect(screen.getByText(/2026\/1\/6 00:01:02/)).toBeInTheDocument()
+  await act(async () => { rejectEarlier(new Error('过期请求')) })
+  expect(screen.queryByText('过期请求')).not.toBeInTheDocument()
+  query.mockRejectedValueOnce(new Error('当前查询失败'))
+  fireEvent.click(screen.getByRole('button', { name: '查询' }))
+  expect(await screen.findByText('当前查询失败')).toBeInTheDocument()
+  expect(screen.queryByText(/交割 1 · 费用/)).not.toBeInTheDocument()
 })
 
 test('paper balances never present broker controls or delivery statements', async () => {

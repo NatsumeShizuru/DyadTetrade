@@ -12,6 +12,8 @@ coverage.xml
 htmlcov/
 .vscode/
 *.egg-info/
+/build/
+/dist/
 .env
 .env.*
 !.env.example

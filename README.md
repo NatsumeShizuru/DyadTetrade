@@ -75,6 +75,10 @@ flowchart LR
 
 [DyadResearch](https://github.com/NatsumeShizuru/DyadResearch) 负责历史只读查询、PIT 财务、因子、回测、复现和研究报告。DyadTetrade 负责 XtData 下载/共享导入控制面，以及实时与交易状态。两个项目不互相导入 Python 代码；研究端通过 loopback HTTP 请求同一个数据控制面，研究成果仍只通过 `contracts/strategy-release-bundle.schema.json` 描述的版本化发布包进入执行端。
 
+### 交割单
+
+非 Paper 工作台的交割单只读取账本中已导入或查询到的券商交割记录。起止日期按上海时间计算，含首尾两日。网页默认显示最近 500 条，费用及净清算按页面记录合计。若有更多记录，页面会提示。CSV 按同一条件分批导出全部匹配记录，`trade_date` 使用上海日期，`timestamp` 保留 UTC 偏移，账号仅显示末四位。
+
 ## 策略发布包
 
 将 DyadResearch 导出的完整目录放在 `data/strategy_bundles/inbox/<bundle-name>`。可通过 `POST /api/v1/strategy-bundles/validate` 指定 `execution_target` 为 `paper` 校验，在 `data/strategy_bundles/receipts/` 查看收据。校验本身不启动策略或提交委托。

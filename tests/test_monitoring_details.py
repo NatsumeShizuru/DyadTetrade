@@ -1,14 +1,16 @@
 from __future__ import annotations
 
+import csv
 from datetime import UTC, datetime
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import delete
+from sqlalchemy import delete, insert
 
 from dyadtetrade.api.routes.monitoring import (
     broker_trades,
     delivery_statements,
+    export_delivery_statements,
     strategy_monitor,
     strategy_runtime_detail,
 )
@@ -22,13 +24,35 @@ from dyadtetrade.db.models import (
 from dyadtetrade.db.session import SessionFactory, initialize_database
 
 
+async def _exported_statements(day: str, strategy_id: str) -> list[dict[str, str]]:
+    response = await export_delivery_statements(
+        start_date=day, end_date=day, symbol="600519.SH", strategy_id=strategy_id
+    )
+    content = b"".join(
+        [
+            chunk.encode() if isinstance(chunk, str) else bytes(chunk)
+            async for chunk in response.body_iterator
+        ]
+    )
+    return list(csv.DictReader(content.decode("utf-8-sig").splitlines()))
+
+
 @pytest.mark.asyncio
-async def test_delivery_statement_masks_account_and_calculates_settlement() -> None:
+@pytest.mark.parametrize(
+    ("reported_utc", "trading_date"),
+    [
+        (datetime(2026, 1, 5, 1, 30), "2026-01-05"),
+        (datetime(2026, 1, 5, 15, 59, 59, 999999), "2026-01-05"),
+        (datetime(2026, 1, 5, 16), "2026-01-06"),
+    ],
+)
+async def test_delivery_statement_masks_account_and_calculates_settlement(
+    reported_utc: datetime, trading_date: str
+) -> None:
     await initialize_database()
     suffix = uuid4().hex
     trade_id = f"trade-{suffix}"
     strategy_id = f"strategy-{suffix}"
-    now = datetime.now(UTC).replace(tzinfo=None)
     async with SessionFactory() as session:
         session.add(
             BrokerSettlementRecord(
@@ -49,25 +73,42 @@ async def test_delivery_statement_masks_account_and_calculates_settlement() -> N
                 strategy_id=strategy_id,
                 is_simulated=True,
                 source="broker_settlement_query",
-                broker_reported_at=now,
+                broker_reported_at=reported_utc,
             )
         )
         await session.commit()
     try:
         payload = await delivery_statements(
-            start_date=now.date().isoformat(),
-            end_date=now.date().isoformat(),
+            start_date=trading_date,
+            end_date=trading_date,
             symbol="600519.SH",
             strategy_id=strategy_id,
             limit=100,
         )
         records = payload["records"]
         assert isinstance(records, list) and len(records) == 1
+        assert payload["has_more"] is False
+        assert records[0]["trade_date"] == trading_date
+        assert records[0]["timestamp"] == reported_utc.replace(tzinfo=UTC).isoformat()
         assert records[0]["account"] == "***5678"
         assert records[0]["settlement_amount"] == "-1005.00000000"
         summary = payload["summary"]
         assert isinstance(summary, dict)
         assert summary["total_fees"] == "5.00000000"
+        exported = await _exported_statements(trading_date, strategy_id)
+        assert len(exported) == 1
+        assert exported[0]["trade_date"] == trading_date
+        assert exported[0]["timestamp"] == records[0]["timestamp"]
+        assert exported[0]["account"] == "***5678"
+        adjacent = "2026-01-05" if trading_date == "2026-01-06" else "2026-01-06"
+        other = await delivery_statements(
+            start_date=adjacent,
+            end_date=adjacent,
+            symbol="600519.SH",
+            strategy_id=strategy_id,
+            limit=100,
+        )
+        assert other["records"] == []
     finally:
         async with SessionFactory() as session:
             await session.execute(
@@ -114,6 +155,61 @@ async def test_paper_trade_never_appears_in_broker_settlement_page() -> None:
     finally:
         async with SessionFactory() as session:
             await session.execute(delete(OmsTradeRecord).where(OmsTradeRecord.trade_id == trade_id))
+            await session.commit()
+
+
+@pytest.mark.asyncio
+async def test_delivery_csv_includes_every_matching_row_beyond_preview_limit() -> None:
+    await initialize_database()
+    strategy_id = uuid4().hex
+    count = 10_001
+    template = {
+        "account_id": "sim-account-12345678",
+        "symbol": "600519.SH",
+        "direction": "buy",
+        "quantity": 100,
+        "price": 10,
+        "notional": 1000,
+        "commission": 5,
+        "settlement_amount": -1005,
+        "execution_mode": "qmt_sim",
+        "strategy_id": strategy_id,
+        "is_simulated": True,
+        "source": "broker_settlement_import",
+        "broker_reported_at": datetime(2026, 1, 5, 1, 30),
+    }
+    async with SessionFactory() as session:
+        await session.execute(
+            insert(BrokerSettlementRecord),
+            [
+                {**template, "settlement_id": f"{strategy_id}-{i}", "broker_trade_id": str(i)}
+                for i in range(count)
+            ],
+        )
+        await session.commit()
+    try:
+        exported = await _exported_statements("2026-01-05", strategy_id)
+        assert len(exported) == count
+        assert [r["trade_id"] for r in exported] == [str(i) for i in reversed(range(count))]
+        assert {r["account"] for r in exported} == {"***5678"}
+        page = await delivery_statements(
+            start_date="2026-01-05",
+            end_date="2026-01-05",
+            symbol="600519.SH",
+            strategy_id=strategy_id,
+            limit=2,
+        )
+        assert page["has_more"] is True
+        assert [r["trade_id"] for r in page["records"]] == ["10000", "9999"]
+        assert page["summary"]["trade_count"] == 2
+        assert page["summary"]["total_fees"] == "10.00000000"
+    finally:
+        async with SessionFactory() as session:
+            await session.execute(
+                delete(BrokerSettlementRecord).where(
+                    BrokerSettlementRecord.strategy_id == strategy_id
+                )
+            )
             await session.commit()
 
 
